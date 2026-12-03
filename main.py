@@ -1,4 +1,4 @@
-
+import random
 import os
 import logging
 
@@ -699,6 +699,11 @@ async def group_welcome(update, context):
 # 12. РЕАКЦИЯ НА СЛОВО «МОПС» В ГРУППЕ
 # ==========================================
 
+
+# ==========================================
+# РЕАКЦИИ МОПСА В ГРУППЕ
+# ==========================================
+
 async def group_mops_trigger(update, context):
 
     message = update.effective_message
@@ -713,22 +718,71 @@ async def group_mops_trigger(update, context):
 
     text = message.text.strip()
 
-    # Проверяем наличие слова «мопс»
-    if "мопс" not in text.casefold():
+    # Проверяем, упомянули ли Мопса
+    mentioned = "мопс" in text.casefold()
+
+    # Проверяем, ответил ли пользователь на сообщение Мопса
+    replied_to_mops = (
+        message.reply_to_message is not None
+        and message.reply_to_message.from_user is not None
+        and message.reply_to_message.from_user.id == context.bot.id
+    )
+
+    # Случайный шанс вмешаться в разговор — 1%
+    random_trigger = random.random() < 0.01
+
+    # Если ни одно условие не сработало, молчим
+    if not mentioned and not replied_to_mops and not random_trigger:
         return
+
+    # Определяем причину ответа
+    if mentioned:
+        reason = "Пользователь упомянул тебя по имени."
+
+    elif replied_to_mops:
+        reason = "Пользователь ответил непосредственно на твоё сообщение."
+
+    else:
+        reason = (
+            "Ты совершенно случайно решил вмешаться "
+            "в разговор. Сделай это естественно и забавно."
+        )
+
+    # Получаем текст сообщения, на которое ответили
+    replied_text = ""
+
+    if replied_to_mops:
+        replied_text = (
+            message.reply_to_message.text
+            or message.reply_to_message.caption
+            or ""
+        )
+
+    # Формируем запрос для Gemini
+    prompt = (
+        "Ты участвуешь в групповом чате Telegram.\n"
+        f"Участник {user.full_name if user else 'Неизвестный'} написал:\n"
+        f"{text}\n\n"
+        f"Причина твоей реакции: {reason}\n"
+    )
+
+    if replied_text:
+        prompt += (
+            "\nСообщение Мопса, на которое ответили:\n"
+            f"{replied_text}\n"
+        )
+
+    prompt += (
+        "\nОтветь естественно, как участник разговора. "
+        "Сохраняй характер забавного и немного глуповатого мопса. "
+        "Не объясняй, почему решил ответить. "
+        "Не начинай каждый ответ со слова Гав."
+    )
 
     # Получаем историю конкретной группы
     history = conversations.get(message.chat_id, [])
 
-    # Формируем сообщение для Gemini
-    prompt = (
-        "Ты участвуешь в групповом чате Telegram.\n"
-        f"Участник группы {user.full_name if user else 'Неизвестный'} "
-        f"написал: {text}\n\n"
-        "Ответь ему естественно, коротко и забавно, "
-        "сохраняя характер Друг Мопс."
-    )
-
+    # Добавляем новое сообщение
     recent_history = (
         history + [
             {
@@ -738,6 +792,7 @@ async def group_mops_trigger(update, context):
         ]
     )[-12:]
 
+    # Преобразуем сообщения для Gemini
     contents = [
         types.Content(
             role=item["role"],
@@ -750,11 +805,13 @@ async def group_mops_trigger(update, context):
 
     try:
 
+        # Показываем, что Мопс печатает
         await context.bot.send_chat_action(
             chat_id=message.chat_id,
             action="typing"
         )
 
+        # Получаем ответ Gemini
         response = await gemini_client.aio.models.generate_content(
             model=MODEL_NAME,
             contents=contents,
@@ -790,8 +847,9 @@ async def group_mops_trigger(update, context):
 
     conversations[message.chat_id] = history[-12:]
 
-    # Отвечаем непосредственно в группе
+    # Отвечаем на сообщение участника
     await message.reply_text(ai_answer)
+
 
 # ==========================================
 # 11. НЕИЗВЕСТНЫЕ КОМАНДЫ
