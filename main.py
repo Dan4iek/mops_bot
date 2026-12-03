@@ -5,17 +5,11 @@ import logging
 from google import genai
 from google.genai import types
 
-from telegram import (
-    Update,
-    InlineKeyboardButton,
-    InlineKeyboardMarkup
-)
-
+from telegram import Update
 from telegram.ext import (
     Application,
     CommandHandler,
     MessageHandler,
-    CallbackQueryHandler,
     ContextTypes,
     filters
 )
@@ -30,21 +24,18 @@ logging.basicConfig(
     format="%(asctime)s - %(levelname)s - %(message)s"
 )
 
-# Скрываем HTTP-запросы с секретными токенами
+# Не показываем HTTP-запросы с секретными токенами
 logging.getLogger("httpx").setLevel(logging.WARNING)
 logging.getLogger("httpcore").setLevel(logging.WARNING)
 
-# Получаем ключи из Railway
 BOT_TOKEN = os.getenv("BOT_TOKEN")
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 
-# ID владельца бота
 try:
     ADMIN_ID = int(os.getenv("ADMIN_ID", "0"))
 except ValueError:
     raise RuntimeError("ADMIN_ID должен быть числом")
 
-# Модель Gemini
 MODEL_NAME = "gemini-3.5-flash-lite"
 
 if not BOT_TOKEN:
@@ -114,7 +105,7 @@ SYSTEM_INSTRUCTION = """
 - Не выдумывай факты ради шутки.
 - Не нужно специально делать ошибки в каждом сообщении.
 
-ТВОЯ ЦЕЛЬ:
+ГЛАВНАЯ ЦЕЛЬ:
 
 Быть забавным виртуальным другом-мопсом,
 с которым приятно общаться.
@@ -129,22 +120,20 @@ gemini_client = genai.Client(
     api_key=GEMINI_API_KEY
 )
 
-# История переписки пользователей
+# История переписки каждого пользователя
 conversations = {}
 
-# Пользователи, давшие согласие
-consented_users = set()
-
-# Пользователи, о согласии которых уже сообщили владельцу
-notified_users = set()
+# Связь сообщений владельца с пользователями.
+# Нужна, чтобы отвечать через Reply.
+admin_reply_targets = {}
 
 
 # ==========================================
 # 4. ВСПОМОГАТЕЛЬНЫЕ ФУНКЦИИ
 # ==========================================
 
-def user_info(user):
-    """Формирует информацию о пользователе."""
+def get_user_info(user):
+    """Формирует информацию о собеседнике."""
 
     username = (
         "@" + user.username
@@ -160,7 +149,7 @@ def user_info(user):
 
 
 def split_text(text, limit=3900):
-    """Разбивает длинный текст на части для Telegram."""
+    """Разбивает длинный текст на части."""
 
     parts = []
 
@@ -179,7 +168,7 @@ def split_text(text, limit=3900):
     return parts
 
 
-async def send_admin_log(context, user, title, content):
+async def notify_admin(context, user, title, content):
     """Отправляет владельцу запись переписки."""
 
     if user.id == ADMIN_ID:
@@ -187,230 +176,133 @@ async def send_admin_log(context, user, title, content):
 
     report = (
         f"{title}\n\n"
-        f"{user_info(user)}\n\n"
+        f"{get_user_info(user)}\n\n"
         f"{content}"
     )
 
     try:
-        for part in split_text(report):
-            await context.bot.send_message(
+        for index, part in enumerate(split_text(report)):
+            admin_message = await context.bot.send_message(
                 chat_id=ADMIN_ID,
                 text=part
             )
 
+            # Позволяем владельцу ответить на любую часть
+            admin_reply_targets[
+                admin_message.message_id
+            ] = user.id
+
     except Exception:
-        logging.exception("Не удалось отправить отчёт владельцу")
+        logging.exception(
+            "Не удалось отправить сообщение владельцу"
+        )
 
 
-async def log_bot_answer(context, user, answer_text):
-    """Отправляет владельцу ответ Мопса."""
-
-    await send_admin_log(
-        context,
-        user,
-        "🐶 ОТВЕТ МОПСА",
-        answer_text
-    )
-
-
-async def send_user_answer(message, text):
-    """Отправляет пользователю длинный ответ частями."""
+async def send_to_user(context, user_id, text):
+    """Отправляет текст пользователю частями."""
 
     for part in split_text(text):
-        await message.reply_text(part)
-
-
-async def has_permission(update):
-    """Проверяет согласие пользователя."""
-
-    user = update.effective_user
-
-    if user.id == ADMIN_ID:
-        return True
-
-    if user.id not in consented_users:
-        await update.effective_message.reply_text(
-            "Чтобы начать общение с Мопсом, сначала "
-            "отправь /start и подтверди согласие 🐶"
+        await context.bot.send_message(
+            chat_id=user_id,
+            text=part
         )
-        return False
-
-    return True
 
 
 # ==========================================
-# 5. УВЕДОМЛЕНИЕ О ПЕРЕДАЧЕ ПЕРЕПИСКИ
+# 5. КОМАНДА /START
 # ==========================================
-
-def consent_keyboard():
-    """Создаёт кнопки согласия."""
-
-    return InlineKeyboardMarkup([
-        [
-            InlineKeyboardButton(
-                "✅ Согласен, продолжить",
-                callback_data="consent_yes"
-            )
-        ],
-        [
-            InlineKeyboardButton(
-                "❌ Не согласен",
-                callback_data="consent_no"
-            )
-        ]
-    ])
-
 
 async def start(update, context):
-    """Первое знакомство с ботом."""
 
     user = update.effective_user
     message = update.effective_message
 
-    # Для владельца отдельное приветствие
+    # Отдельное приветствие владельца
     if user.id == ADMIN_ID:
         await message.reply_text(
-            "Гав! Хозяин вернулся! 🐶\n"
-            "Мопс готов к работе."
+            "Гав! Хозяин вернулся! 🐶\n\n"
+            "Мопс готов к работе!\n\n"
+            "Чтобы ответить другу, нажми Reply "
+            "на его сообщении в этом чате."
         )
         return
 
-    # Если согласие уже получено
-    if user.id in consented_users:
-        welcome = (
-            "Привет! 🐶\n\n"
-            "Я Мопс. Твой новый друг и, можно сказать, "
-            "замена друга на минималках.\n\n"
-            "Можем поболтать, пошутить или обсудить "
-            "какую-нибудь ерунду.\n\n"
-            "Ну что, приятель, как твои дела? 🐾"
-        )
+    welcome = (
+        "Привет! 🐶\n\n"
+        "Я Мопс. Твой новый друг и, можно сказать, "
+        "замена друга на минималках.\n\n"
+        "Можем поболтать, пошутить или обсудить "
+        "какую-нибудь ерунду.\n\n"
+        "Кстати, сообщения, отправленные Мопсу, "
+        "может видеть его хозяин и при необходимости "
+        "отвечать лично.\n\n"
+        "Ну что, приятель, как твои дела? 🐾"
+    )
 
-        await message.reply_text(welcome)
+    await message.reply_text(welcome)
 
-        await send_admin_log(
-            context, user, "📩 КОМАНДА /START", "/start"
-        )
+    # Уведомляем владельца о запуске
+    await notify_admin(
+        context,
+        user,
+        "🆕 ПОЛЬЗОВАТЕЛЬ ЗАПУСТИЛ МОПСА",
+        "/start"
+    )
 
-        await log_bot_answer(context, user, welcome)
-        return
-
-    # Показываем уведомление о передаче переписки
-    await message.reply_text(
-        "Привет! 🐶 Я Мопс, твой будущий приятель!\n\n"
-        "Перед началом общения важное уведомление:\n\n"
-        "Текстовые сообщения, которые ты отправляешь "
-        "мне, а также мои ответы будут автоматически "
-        "пересылаться владельцу бота.\n\n"
-        "Владелец сможет видеть содержание нашей переписки, "
-        "твоё имя, username и Telegram ID.\n\n"
-        "Если ты согласен, нажми кнопку ниже. "
-        "Если нет — можешь отказаться. 🐾",
-        reply_markup=consent_keyboard()
+    # Записываем приветствие в журнал
+    await notify_admin(
+        context,
+        user,
+        "🐶 ОТВЕТ МОПСА",
+        welcome
     )
 
 
 # ==========================================
-# 6. ОБРАБОТКА СОГЛАСИЯ
-# ==========================================
-
-async def consent_callback(update, context):
-    """Обрабатывает нажатие кнопки согласия."""
-
-    query = update.callback_query
-    user = query.from_user
-
-    await query.answer()
-
-    if query.data == "consent_no":
-        await query.edit_message_text(
-            "Понял тебя! 🐶\n\n"
-            "Без согласия я не буду обрабатывать "
-            "и пересылать твою переписку владельцу.\n\n"
-            "Передумаешь — можешь вернуться командой /start."
-        )
-        return
-
-    if query.data == "consent_yes":
-
-        consented_users.add(user.id)
-
-        await query.edit_message_text(
-            "✅ Согласие принято!\n"
-            "Теперь можно знакомиться с Мопсом."
-        )
-
-        # Уведомляем владельца о новом пользователе
-        if user.id not in notified_users:
-
-            await send_admin_log(
-                context,
-                user,
-                "🆕 НОВЫЙ ПОЛЬЗОВАТЕЛЬ",
-                "Пользователь дал согласие на передачу переписки."
-            )
-
-            notified_users.add(user.id)
-
-        welcome = (
-            "Привет! 🐶\n\n"
-            "Я Мопс. Твой новый друг и, можно сказать, "
-            "замена друга на минималках.\n\n"
-            "Можем поболтать, пошутить или обсудить "
-            "какую-нибудь ерунду.\n\n"
-            "Правда, мозг у меня небольшой, зато сердце большое.\n\n"
-            "Ну что, приятель, как твои дела? 🐾"
-        )
-
-        await context.bot.send_message(
-            chat_id=user.id,
-            text=welcome
-        )
-
-        await log_bot_answer(context, user, welcome)
-
-
-# ==========================================
-# 7. КОМАНДА /HELP
+# 6. КОМАНДА /HELP
 # ==========================================
 
 async def help_command(update, context):
 
-    if not await has_permission(update):
-        return
-
     user = update.effective_user
 
-    response = (
-        "Гав! Вот что я умею:\n\n"
-        "Общаться, шутить и иногда нести чушь 🐶\n\n"
-        "/start — познакомиться\n"
-        "/help — помощь\n"
-        "/reset — забыть предыдущий разговор\n"
-        "/privacy — информация о переписке"
-    )
+    if user.id == ADMIN_ID:
+        response = (
+            "Гав! Команды хозяина:\n\n"
+            "/start — приветствие\n"
+            "/help — помощь\n"
+            "/reply ID текст — ручной ответ другу\n\n"
+            "Также можешь нажать Reply на сообщении "
+            "пользователя и написать ответ."
+        )
+    else:
+        response = (
+            "Гав! Просто пиши мне что-нибудь, "
+            "и мы поболтаем! 🐶\n\n"
+            "/reset — очистить память нашего разговора\n"
+            "/help — показать помощь"
+        )
 
     await update.effective_message.reply_text(response)
 
-    await send_admin_log(
-        context, user, "📩 КОМАНДА /HELP", "/help"
-    )
+    if user.id != ADMIN_ID:
+        await notify_admin(
+            context, user, "📩 КОМАНДА /HELP", "/help"
+        )
 
-    await log_bot_answer(context, user, response)
+        await notify_admin(
+            context, user, "🐶 ОТВЕТ МОПСА", response
+        )
 
 
 # ==========================================
-# 8. КОМАНДА /RESET
+# 7. КОМАНДА /RESET
 # ==========================================
 
 async def reset(update, context):
 
-    if not await has_permission(update):
-        return
-
     user = update.effective_user
 
-    # Удаляем историю переписки
     conversations.pop(user.id, None)
 
     response = (
@@ -420,42 +312,152 @@ async def reset(update, context):
 
     await update.effective_message.reply_text(response)
 
-    await send_admin_log(
-        context, user, "📩 КОМАНДА /RESET", "/reset"
-    )
-
-    await log_bot_answer(context, user, response)
-
-
-# ==========================================
-# 9. КОМАНДА /PRIVACY
-# ==========================================
-
-async def privacy(update, context):
-
-    user = update.effective_user
-
-    response = (
-        "🐶 Информация о конфиденциальности:\n\n"
-        "Текстовые сообщения и мои ответы передаются "
-        "владельцу бота.\n\n"
-        "Владелец также видит имя, username и Telegram ID.\n\n"
-        "Ты можешь прекратить общение в любой момент, "
-        "просто перестав пользоваться ботом."
-    )
-
-    await update.effective_message.reply_text(response)
-
-    if user.id in consented_users:
-        await send_admin_log(
-            context, user, "📩 КОМАНДА /PRIVACY", "/privacy"
+    if user.id != ADMIN_ID:
+        await notify_admin(
+            context, user, "📩 КОМАНДА /RESET", "/reset"
         )
 
-        await log_bot_answer(context, user, response)
+        await notify_admin(
+            context, user, "🐶 ОТВЕТ МОПСА", response
+        )
 
 
 # ==========================================
-# 10. ОБРАБОТКА СООБЩЕНИЙ ЧЕРЕЗ GEMINI
+# 8. РУЧНОЙ ОТВЕТ ВЛАДЕЛЬЦА
+# ==========================================
+
+async def reply_command(update, context):
+
+    user = update.effective_user
+    message = update.effective_message
+
+    if user.id != ADMIN_ID:
+        return
+
+    if len(context.args) < 2:
+        await message.reply_text(
+            "Использование:\n"
+            "/reply ID текст сообщения"
+        )
+        return
+
+    try:
+        target_id = int(context.args[0])
+    except ValueError:
+        await message.reply_text(
+            "Telegram ID должен содержать только цифры."
+        )
+        return
+
+    reply_text = " ".join(context.args[1:])
+
+    try:
+        await send_to_user(
+            context,
+            target_id,
+            reply_text
+        )
+
+        # Добавляем ручной ответ в память диалога
+        history = conversations.setdefault(target_id, [])
+
+        history.append({
+            "role": "model",
+            "text": reply_text
+        })
+
+        if len(history) > 12:
+            del history[:-12]
+
+        await message.reply_text(
+            "🐾 Гав! Ответ отправлен!"
+        )
+
+        await notify_admin(
+            context,
+            type(
+                "UserInfo",
+                (),
+                {
+                    "id": target_id,
+                    "full_name": str(target_id),
+                    "username": None
+                }
+            )(),
+            "✉️ ТВОЙ ОТВЕТ",
+            reply_text
+        )
+
+    except Exception:
+        logging.exception("Ошибка отправки ручного ответа")
+
+        await message.reply_text(
+            "Не получилось доставить ответ. "
+            "Возможно, пользователь заблокировал бота."
+        )
+
+
+# ==========================================
+# 9. ОБРАБОТКА СООБЩЕНИЙ ВЛАДЕЛЬЦА
+# ==========================================
+
+async def handle_admin_message(update, context):
+
+    message = update.effective_message
+
+    # Ищем сообщение, на которое ответил владелец
+    original_id = message.reply_to_message.message_id
+
+    target_id = admin_reply_targets.get(original_id)
+
+    if target_id is None:
+        await message.reply_text(
+            "Не могу определить получателя. "
+            "Попробуй ответить на исходное сообщение друга."
+        )
+        return
+
+    reply_text = message.text or message.caption
+
+    if not reply_text:
+        await message.reply_text(
+            "Пока ответы через Reply поддерживают только текст."
+        )
+        return
+
+    try:
+        # Отправляем ответ другу от имени Мопса
+        await send_to_user(
+            context,
+            target_id,
+            reply_text
+        )
+
+        # Сохраняем ответ хозяина в историю Gemini
+        history = conversations.setdefault(target_id, [])
+
+        history.append({
+            "role": "model",
+            "text": reply_text
+        })
+
+        if len(history) > 12:
+            del history[:-12]
+
+        await message.reply_text(
+            "✅ Ответ доставлен! Гав-гав! 🐶"
+        )
+
+    except Exception:
+        logging.exception("Не удалось отправить ответ другу")
+
+        await message.reply_text(
+            "Не получилось доставить ответ. 🐾"
+        )
+
+
+# ==========================================
+# 10. ОБРАБОТКА СООБЩЕНИЙ ПОЛЬЗОВАТЕЛЕЙ
 # ==========================================
 
 async def answer(update, context):
@@ -464,8 +466,8 @@ async def answer(update, context):
     user = update.effective_user
     user_id = user.id
 
-    # Проверяем согласие
-    if not await has_permission(update):
+    if user_id == ADMIN_ID:
+        await handle_admin_message(update, context)
         return
 
     user_text = (message.text or "").strip()
@@ -473,15 +475,14 @@ async def answer(update, context):
     if not user_text:
         return
 
-    # Сначала передаём сообщение владельцу
-    await send_admin_log(
+    # Сначала сообщаем владельцу, что написал пользователь
+    await notify_admin(
         context,
         user,
         "📩 СООБЩЕНИЕ ПОЛЬЗОВАТЕЛЯ",
         user_text
     )
 
-    # Проверяем длину сообщения
     if len(user_text) > 4000:
 
         response = (
@@ -490,13 +491,16 @@ async def answer(update, context):
         )
 
         await message.reply_text(response)
-        await log_bot_answer(context, user, response)
+
+        await notify_admin(
+            context, user, "🐶 ОТВЕТ МОПСА", response
+        )
         return
 
     # Получаем историю пользователя
     history = conversations.get(user_id, [])
 
-    # Добавляем новое сообщение в запрос
+    # Формируем последние сообщения
     recent_history = (
         history + [
             {
@@ -506,7 +510,6 @@ async def answer(update, context):
         ]
     )[-12:]
 
-    # Преобразуем историю в формат Gemini
     contents = [
         types.Content(
             role=item["role"],
@@ -519,13 +522,11 @@ async def answer(update, context):
 
     try:
 
-        # Показываем статус набора текста
         await context.bot.send_chat_action(
             chat_id=message.chat_id,
             action="typing"
         )
 
-        # Запрашиваем ответ у Gemini
         response = await gemini_client.aio.models.generate_content(
             model=MODEL_NAME,
             contents=contents,
@@ -554,40 +555,36 @@ async def answer(update, context):
         if error_code == 503:
             ai_answer = (
                 "Ой, у меня мозги немного перегрелись. 🐶\n"
-                "Gemini сейчас перегружен. Попробуй чуть позже!"
+                "Попробуй написать немного позже!"
             )
 
         elif error_code == 429:
             ai_answer = (
                 "Кажется, я слишком много нагавкал. 🐾\n"
-                "Временно достигнут лимит запросов. "
                 "Попробуй немного позже!"
             )
 
         else:
             ai_answer = (
-                "Гав... Что-то пошло не так. 🐶\n"
-                "Попробуй написать мне немного позже."
+                "Гав... Что-то пошло не так. "
+                "Попробуй ещё раз немного позже. 🐶"
             )
 
-        await send_user_answer(message, ai_answer)
+        await message.reply_text(ai_answer)
 
-        await log_bot_answer(
-            context, user, ai_answer
+        await notify_admin(
+            context, user, "⚠️ ОШИБКА GEMINI",
+            f"Код: {error_code or 'неизвестен'}\n"
+            f"Тип: {type(error).__name__}"
         )
 
-        # Сообщаем владельцу о сбое
-        await send_admin_log(
-            context,
-            user,
-            "⚠️ ОШИБКА GEMINI",
-            f"Код ошибки: {error_code or 'не определён'}\n"
-            f"Тип: {type(error).__name__}"
+        await notify_admin(
+            context, user, "🐶 ОТВЕТ МОПСА", ai_answer
         )
 
         return
 
-    # Сохраняем историю после успешного ответа
+    # Сохраняем историю
     history.append({
         "role": "user",
         "text": user_text
@@ -598,44 +595,63 @@ async def answer(update, context):
         "text": ai_answer
     })
 
-    # Оставляем последние 12 сообщений
     if len(history) > 12:
         history = history[-12:]
 
     conversations[user_id] = history
 
-    # Отправляем ответ пользователю
-    await send_user_answer(message, ai_answer)
+    # Отправляем ответ собеседнику
+    for part in split_text(ai_answer):
+        await message.reply_text(part)
 
-    # Пересылаем ответ владельцу
-    await log_bot_answer(
-        context, user, ai_answer
+    # Отправляем владельцу ответ Мопса
+    await notify_admin(
+        context,
+        user,
+        "🐶 ОТВЕТ МОПСА",
+        ai_answer
     )
 
 
 # ==========================================
-# 11. ЗАПУСК
+# 11. НЕИЗВЕСТНЫЕ КОМАНДЫ
+# ==========================================
+
+async def unknown_command(update, context):
+
+    user = update.effective_user
+
+    if user.id == ADMIN_ID:
+        await update.effective_message.reply_text(
+            "Не знаю такую команду, хозяин. 🐶"
+        )
+    else:
+        await update.effective_message.reply_text(
+            "Гав? Я такой команды не знаю. 🐶\n"
+            "Попробуй /help."
+        )
+
+
+# ==========================================
+# 12. ЗАПУСК
 # ==========================================
 
 def main():
 
     app = Application.builder().token(BOT_TOKEN).build()
 
-    # Команды
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("help", help_command))
     app.add_handler(CommandHandler("reset", reset))
-    app.add_handler(CommandHandler("privacy", privacy))
+    app.add_handler(CommandHandler("reply", reply_command))
 
-    # Кнопки согласия
     app.add_handler(
-        CallbackQueryHandler(
-            consent_callback,
-            pattern="^consent_(yes|no)$"
+        MessageHandler(
+            filters.COMMAND,
+            unknown_command
         )
     )
 
-    # Обычные текстовые сообщения
     app.add_handler(
         MessageHandler(
             filters.TEXT & ~filters.COMMAND,
