@@ -155,7 +155,7 @@ admin_reply_targets = {}
 # - sent to Gemini only if Mops is explicitly called;
 # - cleared as soon as Mops is called.
 group_context = {}
-GROUP_CONTEXT_LIMIT = 2
+GROUP_CONTEXT_LIMIT = 10
 GROUP_CONTEXT_TTL_SECONDS = 120
 
 
