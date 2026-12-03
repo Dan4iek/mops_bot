@@ -816,26 +816,50 @@ async def unknown_command(update, context):
 # 12. ЗАПУСК
 # ==========================================
 
+
 def main():
 
     app = Application.builder().token(BOT_TOKEN).build()
 
+    # Команды
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("help", help_command))
     app.add_handler(CommandHandler("reset", reset))
     app.add_handler(CommandHandler("reply", reply_command))
 
+    # Приветствие при добавлении Мопса в группу
+    app.add_handler(
+        MessageHandler(
+            filters.StatusUpdate.NEW_CHAT_MEMBERS,
+            group_welcome
+        )
+    )
+
+    # Реакция на слово «мопс» в группах
+    app.add_handler(
+        MessageHandler(
+            filters.ChatType.GROUPS
+            & filters.TEXT
+            & ~filters.COMMAND,
+            group_mops_trigger
+        )
+    )
+
+    # Обычные личные сообщения
+    app.add_handler(
+        MessageHandler(
+            filters.ChatType.PRIVATE
+            & filters.TEXT
+            & ~filters.COMMAND,
+            answer
+        )
+    )
+
+    # Неизвестные команды
     app.add_handler(
         MessageHandler(
             filters.COMMAND,
             unknown_command
-        )
-    )
-
-    app.add_handler(
-        MessageHandler(
-            filters.TEXT & ~filters.COMMAND,
-            answer
         )
     )
 
