@@ -664,6 +664,136 @@ async def answer(update, context):
 
 
 # ==========================================
+# 11. ПРИВЕТСТВИЕ ПРИ ДОБАВЛЕНИИ В ГРУППУ
+# ==========================================
+
+async def group_welcome(update, context):
+
+    message = update.effective_message
+
+    if not message or not message.new_chat_members:
+        return
+
+    # Проверяем, добавили ли именно нашего бота
+    bot_id = context.bot.id
+
+    bot_added = any(
+        member.id == bot_id
+        for member in message.new_chat_members
+    )
+
+    if not bot_added:
+        return
+
+    await message.reply_text(
+        "ГАВ! 🐶 А меня куда это занесло?!\n\n"
+        "Всем привет! Я Мопс, местная пушистая знаменитость.\n"
+        "Надеюсь, тут кормом угощают. 🦴\n\n"
+        "Не стесняйтесь, я дружелюбный. "
+        "Ну, почти всегда.\n\n"
+        "Можете позвать меня словом «мопс»!"
+    )
+
+
+# ==========================================
+# 12. РЕАКЦИЯ НА СЛОВО «МОПС» В ГРУППЕ
+# ==========================================
+
+async def group_mops_trigger(update, context):
+
+    message = update.effective_message
+    user = update.effective_user
+
+    if not message or not message.text:
+        return
+
+    # Не отвечаем на сообщения самого бота
+    if user and user.is_bot:
+        return
+
+    text = message.text.strip()
+
+    # Проверяем наличие слова «мопс»
+    if "мопс" not in text.casefold():
+        return
+
+    # Получаем историю конкретной группы
+    history = conversations.get(message.chat_id, [])
+
+    # Формируем сообщение для Gemini
+    prompt = (
+        "Ты участвуешь в групповом чате Telegram.\n"
+        f"Участник группы {user.full_name if user else 'Неизвестный'} "
+        f"написал: {text}\n\n"
+        "Ответь ему естественно, коротко и забавно, "
+        "сохраняя характер Друг Мопс."
+    )
+
+    recent_history = (
+        history + [
+            {
+                "role": "user",
+                "text": prompt
+            }
+        ]
+    )[-12:]
+
+    contents = [
+        types.Content(
+            role=item["role"],
+            parts=[
+                types.Part.from_text(text=item["text"])
+            ]
+        )
+        for item in recent_history
+    ]
+
+    try:
+
+        await context.bot.send_chat_action(
+            chat_id=message.chat_id,
+            action="typing"
+        )
+
+        response = await gemini_client.aio.models.generate_content(
+            model=MODEL_NAME,
+            contents=contents,
+            config=types.GenerateContentConfig(
+                system_instruction=SYSTEM_INSTRUCTION,
+                max_output_tokens=400
+            )
+        )
+
+        ai_answer = (response.text or "").strip()
+
+        if not ai_answer:
+            ai_answer = "Гав? Я немного задумался. 🐶"
+
+    except Exception:
+
+        logging.exception("Ошибка Gemini в группе")
+
+        ai_answer = (
+            "Гав... Мой мопсячий мозг временно завис. 🐶"
+        )
+
+    # Сохраняем историю группы
+    history.append({
+        "role": "user",
+        "text": prompt
+    })
+
+    history.append({
+        "role": "model",
+        "text": ai_answer
+    })
+
+    conversations[message.chat_id] = history[-12:]
+
+    # Отвечаем непосредственно в группе
+    await message.reply_text(ai_answer)
+
+# ==========================================
 # 11. НЕИЗВЕСТНЫЕ КОМАНДЫ
 # ==========================================
 
