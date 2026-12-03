@@ -1,7 +1,7 @@
 import random
 import os
 import logging
-
+import random
 from google import genai
 from google.genai import types
 
@@ -732,120 +732,164 @@ async def group_welcome(update, context):
 # РЕАКЦИИ МОПСА В ГРУППЕ
 # ==========================================
 
+
 async def group_mops_trigger(update, context):
 
     message = update.effective_message
     user = update.effective_user
 
-    if not message or not message.text:
+    if not message or not user:
         return
 
-    # Не отвечаем на сообщения самого бота
-    if user and user.is_bot:
+    if user.is_bot:
         return
 
-    text = message.text.strip()
+    # Получаем текст или подпись к фотографии
+    text = (message.text or message.caption or "").strip()
 
-    # Проверяем, упомянули ли Мопса
+    # Проверяем упоминание Мопса
     mentioned = "мопс" in text.casefold()
 
-    # Проверяем, ответил ли пользователь на сообщение Мопса
+    # Проверяем ответ на сообщение самого Мопса
     replied_to_mops = (
         message.reply_to_message is not None
         and message.reply_to_message.from_user is not None
         and message.reply_to_message.from_user.id == context.bot.id
     )
 
-    # Случайный шанс вмешаться в разговор — 1%
+    # Случайная активность — 1%
     random_trigger = random.random() < 0.01
 
-    # Если ни одно условие не сработало, молчим
     if not mentioned and not replied_to_mops and not random_trigger:
         return
 
-    # Определяем причину ответа
+    # Определяем, к какой фотографии относится сообщение
+    image_message = None
+
+    if message.photo:
+        image_message = message
+
+    elif (
+        message.reply_to_message
+        and message.reply_to_message.photo
+    ):
+        image_message = message.reply_to_message
+
+    # Определяем причину реакции
     if mentioned:
         reason = "Пользователь упомянул тебя по имени."
 
     elif replied_to_mops:
-        reason = "Пользователь ответил непосредственно на твоё сообщение."
+        reason = "Пользователь ответил на твоё сообщение."
 
     else:
-        reason = (
-            "Ты совершенно случайно решил вмешаться "
-            "в разговор. Сделай это естественно и забавно."
+        reason = "Ты случайно решил вмешаться в разговор."
+
+    # Создаём текст запроса
+    if image_message:
+        caption = image_message.caption or text or "Без подписи"
+
+        prompt = (
+            f"Участник группы {user.full_name} отправил фотографию.\n"
+            f"Подпись к фотографии: {caption}\n"
+            f"Причина реакции: {reason}\n\n"
+            "Внимательно рассмотри изображение. "
+            "Пойми, что на нём изображено, и ответь "
+            "в контексте сообщения пользователя. "
+            "Можешь пошутить в стиле забавного мопса. "
+            "Не выдумывай детали, которых не видно."
         )
 
-    # Получаем текст сообщения, на которое ответили
-    replied_text = ""
-
-    if replied_to_mops:
-        replied_text = (
-            message.reply_to_message.text
-            or message.reply_to_message.caption
-            or ""
+    else:
+        prompt = (
+            f"Участник группы {user.full_name} написал:\n"
+            f"{text}\n\n"
+            f"Причина реакции: {reason}\n\n"
+            "Ответь естественно, коротко и забавно, "
+            "сохраняя характер Друг Мопс."
         )
-
-    # Формируем запрос для Gemini
-    prompt = (
-        "Ты участвуешь в групповом чате Telegram.\n"
-        f"Участник {user.full_name if user else 'Неизвестный'} написал:\n"
-        f"{text}\n\n"
-        f"Причина твоей реакции: {reason}\n"
-    )
-
-    if replied_text:
-        prompt += (
-            "\nСообщение Мопса, на которое ответили:\n"
-            f"{replied_text}\n"
-        )
-
-    prompt += (
-        "\nОтветь естественно, как участник разговора. "
-        "Сохраняй характер забавного и немного глуповатого мопса. "
-        "Не объясняй, почему решил ответить. "
-        "Не начинай каждый ответ со слова Гав."
-    )
-
-    # Получаем историю конкретной группы
-    history = conversations.get(message.chat_id, [])
-
-    # Добавляем новое сообщение
-    recent_history = (
-        history + [
-            {
-                "role": "user",
-                "text": prompt
-            }
-        ]
-    )[-12:]
-
-    # Преобразуем сообщения для Gemini
-    contents = [
-        types.Content(
-            role=item["role"],
-            parts=[
-                types.Part.from_text(text=item["text"])
-            ]
-        )
-        for item in recent_history
-    ]
 
     try:
 
-        # Показываем, что Мопс печатает
+        # Получаем фотографию из Telegram
+        image_part = None
+
+        if image_message:
+            # Берём фотографию наибольшего разрешения
+            photo = image_message.photo[-1]
+
+            # Ограничиваем размер скачиваемого файла
+            if photo.file_size and photo.file_size > 18 * 1024 * 1024:
+                await message.reply_text(
+                    "Гав! Фотография слишком тяжёлая "
+                    "для моего мопсячьего мозга. 🐶"
+                )
+                return
+
+            telegram_file = await context.bot.get_file(
+                photo.file_id
+            )
+
+            image_bytes = await telegram_file.download_as_bytearray()
+
+            # Подготавливаем фотографию для Gemini
+            image_part = types.Part.from_bytes(
+                data=bytes(image_bytes),
+                mime_type="image/jpeg"
+            )
+
+        # Получаем историю группы
+        history = conversations.get(message.chat_id, [])
+
+        # Добавляем последние сообщения в контекст
+        contents = [
+            types.Content(
+                role=item["role"],
+                parts=[
+                    types.Part.from_text(text=item["text"])
+                ]
+            )
+            for item in history[-10:]
+        ]
+
+        # Формируем новое сообщение
+        current_parts = [
+            types.Part.from_text(text=prompt)
+        ]
+
+        # Прикрепляем изображение, если оно есть
+        if image_part:
+            current_parts.append(image_part)
+
+        contents.append(
+            types.Content(
+                role="user",
+                parts=current_parts
+            )
+        )
+
         await context.bot.send_chat_action(
             chat_id=message.chat_id,
             action="typing"
         )
 
-        # Получаем ответ Gemini
+        # Сохраняем особую инструкцию для братьев-мопсов,
+        # если соответствующая функция уже добавлена
+        instruction_builder = globals().get("get_system_instruction")
+
+        system_prompt = (
+            instruction_builder(user.id)
+            if instruction_builder
+            else SYSTEM_INSTRUCTION
+        )
+
+        # Отправляем текст и фотографию Gemini
         response = await gemini_client.aio.models.generate_content(
             model=MODEL_NAME,
             contents=contents,
             config=types.GenerateContentConfig(
-                system_instruction=SYSTEM_INSTRUCTION,
-                max_output_tokens=400
+                system_instruction=system_prompt,
+                max_output_tokens=500
             )
         )
 
@@ -854,29 +898,31 @@ async def group_mops_trigger(update, context):
         if not ai_answer:
             ai_answer = "Гав? Я немного задумался. 🐶"
 
+        # Сохраняем историю разговора
+        history.append({
+            "role": "user",
+            "text": prompt
+        })
+
+        history.append({
+            "role": "model",
+            "text": ai_answer
+        })
+
+        conversations[message.chat_id] = history[-12:]
+
+        # Отвечаем в группе
+        await message.reply_text(ai_answer)
+
     except Exception:
 
-        logging.exception("Ошибка Gemini в группе")
+        logging.exception("Ошибка обработки сообщения в группе")
 
-        ai_answer = (
-            "Гав... Мой мопсячий мозг временно завис. 🐶"
+        await message.reply_text(
+            "Гав... Я попытался рассмотреть, "
+            "но мой мопсячий мозг завис. 🐶"
         )
 
-    # Сохраняем историю группы
-    history.append({
-        "role": "user",
-        "text": prompt
-    })
-
-    history.append({
-        "role": "model",
-        "text": ai_answer
-    })
-
-    conversations[message.chat_id] = history[-12:]
-
-    # Отвечаем на сообщение участника
-    await message.reply_text(ai_answer)
 
 
 # ==========================================
@@ -922,14 +968,14 @@ def main():
     )
 
     # Реакция на слово «мопс» в группах
-    app.add_handler(
-        MessageHandler(
-            filters.ChatType.GROUPS
-            & filters.TEXT
-            & ~filters.COMMAND,
-            group_mops_trigger
-        )
+   app.add_handler(
+    MessageHandler(
+        filters.ChatType.GROUPS
+        & (filters.TEXT | filters.PHOTO)
+        & ~filters.COMMAND,
+        group_mops_trigger
     )
+)
 
     # Обычные личные сообщения
     app.add_handler(
