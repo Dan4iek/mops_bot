@@ -137,10 +137,10 @@ async def answer(
         response = await gemini_client.aio.models.generate_content(
             model=MODEL_NAME,
             contents=contents,
-            config=types.GenerateContentConfig(
-                system_instruction=SYSTEM_INSTRUCTION,
-                temperature=0.8,
-                max_output_tokens=600
+config=types.GenerateContentConfig(
+    system_instruction=SYSTEM_INSTRUCTION,
+    max_output_tokens=600
+)
             )
         )
 
