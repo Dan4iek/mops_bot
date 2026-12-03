@@ -4,7 +4,7 @@ from telegram import Update
 from telegram.ext import ContextTypes
 
 from config import ADMIN_ID
-from state import conversations, admin_reply_targets
+from state import admin_reply_targets
 from utils import (
     copy_user_media_to_admin,
     notify_admin,
@@ -14,6 +14,18 @@ from utils import (
 from media import get_message_media, download_photo, download_video
 from gemini_service import generate_text_response, generate_video_response
 from sticker_service import send_context_sticker, sticker_test
+from profile_store import (
+    append_assistant_message,
+    append_conversation_turns,
+    clear_conversation,
+    ensure_profile,
+    forget_user,
+    format_profile_report,
+    load_conversation,
+    record_interaction,
+    record_joke,
+    set_nickname,
+)
 
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -22,12 +34,15 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     user = update.effective_user
     message = update.effective_message
+    ensure_profile(user.id, user.username or "", user.full_name)
 
     if user.id == ADMIN_ID:
         await message.reply_text(
             "Гав! Хозяин вернулся! 🐶\n\n"
             "Мопс готов к работе. Чтобы ответить другу, нажми Reply "
-            "на уведомлении о его сообщении."
+            "на уведомлении о его сообщении.\n\n"
+            "/mopsinfo ID — посмотреть профиль человека\n"
+            "/nickname ID имя — задать прозвище"
         )
         return
 
@@ -35,7 +50,10 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "Привет! 🐶\n\n"
         "Я Мопс. Твой новый друг и, можно сказать, замена друга на минималках.\n\n"
         "Можем поболтать, пошутить или обсудить какую-нибудь ерунду.\n\n"
-        "Сообщения, которые ты отправляешь Мопсу, и его ответы может видеть владелец бота.\n\n"
+        "Сообщения, которые ты отправляешь Мопсу, и его ответы может видеть владелец бота. "
+        "Мопс также сохраняет краткую память о наших разговорах: последние 12 реплик, "
+        "темы, прозвище, уровень дружбы, своё настроение рядом с тобой и недавние шутки. "
+        "Командой /forget можно удалить эту память.\n\n"
         "Ну что, приятель, как твои дела? 🐾"
     )
     await message.reply_text(welcome)
@@ -51,15 +69,22 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if user.id == ADMIN_ID:
         response = (
             "Гав! Команды хозяина:\n\n"
-            "/start — приветствие\n/help — помощь\n"
+            "/start — приветствие\n"
+            "/help — помощь\n"
             "/reply ID текст — ручной ответ другу\n"
+            "/mopsinfo ID — посмотреть память о пользователе\n"
+            "/nickname ID имя — задать прозвище\n"
             "/sticker_test — проверить оба стикера\n\n"
             "Также можно нажать Reply на уведомлении о сообщении друга."
         )
     else:
         response = (
             "Гав! Просто пиши мне что-нибудь, и мы поболтаем! 🐶\n\n"
-            "/reset — очистить память нашего разговора\n/help — помощь"
+            "/reset — очистить историю недавнего разговора\n"
+            "/myprofile — посмотреть, что Мопс обо мне запомнил\n"
+            "/nickname Имя — выбрать прозвище\n"
+            "/forget — удалить сохранённую память о тебе\n"
+            "/help — показать помощь"
         )
 
     await update.effective_message.reply_text(response)
@@ -73,16 +98,91 @@ async def reset(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     user = update.effective_user
-    conversations.pop(user.id, None)
+    clear_conversation(user.id)
     response = (
-        "Всё, человек! Я всё забыл. 🐶\n"
-        "*трясёт головой, пытаясь вспомнить, зачем сюда пришёл*"
+        "Всё, человек! Я забыл последние реплики нашего разговора. 🐶\n"
+        "Но твоё имя, прозвище и уровень нашей дружбы останутся!"
     )
     await update.effective_message.reply_text(response)
 
     if user.id != ADMIN_ID:
         await notify_admin(context, user, "📩 КОМАНДА /RESET", "/reset")
         await notify_admin(context, user, "🐶 ОТВЕТ МОПСА", response)
+
+
+async def forget_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if update.effective_chat.type != "private":
+        return
+    user = update.effective_user
+    forget_user(user.id)
+    response = (
+        "Гав... Я удалил сохранённую память о тебе: историю, темы, "
+        "прозвище, настроение и уровень дружбы. 🐾\n\n"
+        "Если продолжим общаться, Мопс начнёт знакомство заново. "
+        "Сообщения, которые уже были доставлены владельцу в Telegram, "
+        "этой командой не удаляются."
+    )
+    await update.effective_message.reply_text(response)
+
+
+async def nickname_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if update.effective_chat.type != "private":
+        return
+
+    user = update.effective_user
+    args = context.args
+
+    if user.id == ADMIN_ID:
+        if len(args) < 2:
+            await update.effective_message.reply_text(
+                "Использование для хозяина:\n/nickname TELEGRAM_ID новое_имя"
+            )
+            return
+        try:
+            target_id = int(args[0])
+        except ValueError:
+            await update.effective_message.reply_text("Telegram ID должен быть числом.")
+            return
+        nickname = " ".join(args[1:])[:30]
+        set_nickname(target_id, nickname)
+        await update.effective_message.reply_text(
+            f"Гав! Теперь для пользователя {target_id} прозвище — «{nickname}». 🐶"
+        )
+        return
+
+    if not args:
+        await update.effective_message.reply_text(
+            "Напиши /nickname и своё прозвище. Например: /nickname Лёша"
+        )
+        return
+
+    nickname = " ".join(args)[:30]
+    set_nickname(user.id, nickname)
+    await update.effective_message.reply_text(
+        f"Запомнил! Буду звать тебя «{nickname}». 🐾"
+    )
+    await notify_admin(context, user, "🏷 ПОЛЬЗОВАТЕЛЬ ВЫБРАЛ ПРОЗВИЩЕ", nickname)
+
+
+async def myprofile_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if update.effective_chat.type != "private":
+        return
+    user = update.effective_user
+    await update.effective_message.reply_text(format_profile_report(user.id))
+
+
+async def mopsinfo_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if update.effective_chat.type != "private" or update.effective_user.id != ADMIN_ID:
+        return
+    if not context.args:
+        await update.effective_message.reply_text("Использование: /mopsinfo TELEGRAM_ID")
+        return
+    try:
+        target_id = int(context.args[0])
+    except ValueError:
+        await update.effective_message.reply_text("Telegram ID должен быть числом.")
+        return
+    await update.effective_message.reply_text(format_profile_report(target_id))
 
 
 async def reply_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -103,9 +203,7 @@ async def reply_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     reply_text = " ".join(context.args[1:])
     try:
         await send_to_user(context, target_id, reply_text)
-        history = conversations.setdefault(target_id, [])
-        history.append({"role": "model", "text": reply_text})
-        conversations[target_id] = history[-12:]
+        append_assistant_message(target_id, reply_text)
         await message.reply_text("🐾 Гав! Ответ отправлен!")
     except Exception:
         logging.exception("Ошибка отправки ручного ответа")
@@ -136,9 +234,7 @@ async def handle_admin_message(update: Update, context: ContextTypes.DEFAULT_TYP
 
     try:
         await send_to_user(context, target_id, reply_text)
-        history = conversations.setdefault(target_id, [])
-        history.append({"role": "model", "text": reply_text})
-        conversations[target_id] = history[-12:]
+        append_assistant_message(target_id, reply_text)
         await message.reply_text("✅ Ответ доставлен! Гав-гав! 🐶")
     except Exception:
         logging.exception("Не удалось отправить ответ другу")
@@ -157,17 +253,18 @@ async def answer(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not user_text:
         return
 
-    await notify_admin(context, user, "📩 СООБЩЕНИЕ ПОЛЬЗОВАТЕЛЯ", user_text)
-
     if len(user_text) > 4000:
-        response = "Ого, сколько букв! Мой мопсячий мозг такое не переварит. Попробуй сократить сообщение 🐶"
-        await message.reply_text(response)
-        await notify_admin(context, user, "🐶 ОТВЕТ МОПСА", response)
+        await message.reply_text(
+            "Ого, сколько букв! Мой мопсячий мозг такое не переварит. Попробуй сократить сообщение 🐶"
+        )
         return
 
-    history = conversations.get(user.id, [])
+    record_interaction(user, user_text)
+    await notify_admin(context, user, "📩 СООБЩЕНИЕ ПОЛЬЗОВАТЕЛЯ", user_text)
+
+    history = load_conversation(user.id)
     try:
-        ai_answer, sticker_type = await generate_text_response(
+        ai_answer, sticker_type, is_joke = await generate_text_response(
             user.id,
             history,
             user_text,
@@ -186,9 +283,9 @@ async def answer(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await notify_admin(context, user, "🐶 ОТВЕТ МОПСА", ai_answer)
         return
 
-    history.append({"role": "user", "text": user_text})
-    history.append({"role": "model", "text": ai_answer})
-    conversations[user.id] = history[-12:]
+    append_conversation_turns(user.id, user_text, ai_answer)
+    if is_joke:
+        record_joke(user.id, ai_answer)
 
     for part in split_text(ai_answer):
         await message.reply_text(part)
@@ -220,6 +317,7 @@ async def handle_private_media(update: Update, context: ContextTypes.DEFAULT_TYP
         return
 
     description = caption or ("Пользователь прислал фотографию." if media_kind == "photo" else "Пользователь прислал видео.")
+    record_interaction(user, caption or description)
     await notify_admin(context, user, "📩 МЕДИА ОТ ПОЛЬЗОВАТЕЛЯ", description)
     await copy_user_media_to_admin(context, message, user)
 
@@ -229,12 +327,12 @@ async def handle_private_media(update: Update, context: ContextTypes.DEFAULT_TYP
         "Рассмотри медиа и ответь естественно, как Друг Мопс. "
         "Не выдумывай детали, которых не видно или не слышно."
     )
-    history = conversations.get(user.id, [])
+    history = load_conversation(user.id)
 
     try:
         if media_kind == "photo":
             image_bytes = await download_photo(context, message)
-            ai_answer, sticker_type = await generate_text_response(
+            ai_answer, sticker_type, is_joke = await generate_text_response(
                 user.id,
                 history,
                 prompt,
@@ -242,7 +340,7 @@ async def handle_private_media(update: Update, context: ContextTypes.DEFAULT_TYP
             )
         else:
             video_bytes, mime_type, _filename = await download_video(context, media_info)
-            ai_answer, sticker_type = await generate_video_response(
+            ai_answer, sticker_type, is_joke = await generate_video_response(
                 user.id,
                 prompt,
                 video_bytes,
@@ -250,7 +348,6 @@ async def handle_private_media(update: Update, context: ContextTypes.DEFAULT_TYP
             )
     except ValueError as error:
         ai_answer = str(error)
-        sticker_type = None
         await message.reply_text(ai_answer)
         await notify_admin(context, user, "⚠️ НЕ УДАЛОСЬ ОБРАБОТАТЬ МЕДИА", ai_answer)
         return
@@ -258,19 +355,17 @@ async def handle_private_media(update: Update, context: ContextTypes.DEFAULT_TYP
         logging.exception("Ошибка анализа медиа в личном чате")
         error_code = getattr(error, "code", None)
         ai_answer = (
-            "Мой мопсячий мозг не смог разобрать это видео. 🐶 "
-            "Попробуй ещё раз или отправь файл покороче."
+            "Мой мопсячий мозг не смог разобрать это видео. 🐶 Попробуй ещё раз или отправь файл покороче."
             if media_kind == "video"
             else "Я не смог рассмотреть эту фотографию. 🐶 Попробуй ещё раз."
         )
-        sticker_type = None
         await message.reply_text(ai_answer)
         await notify_admin(context, user, "⚠️ ОШИБКА АНАЛИЗА МЕДИА", f"Код: {error_code or 'неизвестен'}\n{type(error).__name__}")
         return
 
-    history.append({"role": "user", "text": prompt})
-    history.append({"role": "model", "text": ai_answer})
-    conversations[user.id] = history[-12:]
+    append_conversation_turns(user.id, prompt, ai_answer)
+    if is_joke:
+        record_joke(user.id, ai_answer)
 
     for part in split_text(ai_answer):
         await message.reply_text(part)

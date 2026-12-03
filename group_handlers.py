@@ -6,10 +6,10 @@ from telegram.ext import ContextTypes
 
 from config import GROUP_CONTEXT_LIMIT, GROUP_CONTEXT_TTL_SECONDS
 from state import group_context
-from utils import send_typing
 from media import get_message_media, download_photo, download_video
 from gemini_service import generate_text_response, generate_video_response
 from sticker_service import send_context_sticker
+from profile_store import record_interaction, record_joke
 
 
 def _fresh_context(chat_id, now):
@@ -32,7 +32,11 @@ async def group_welcome(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "ГАВ! 🐶 А меня куда это занесло?!\n\n"
             "Всем привет! Я Мопс, местная пушистая знаменитость. 🦴\n\n"
             "Позовите меня словом «мопс» или ответьте на моё сообщение, "
-            "и я подключусь к разговору!"
+            "и я подключусь к разговору!\n\n"
+            "Когда меня вызывают, я передаю вызванное сообщение и до 10 "
+            "недавних реплик группы в Google Gemini, чтобы понять контекст. "
+            "Обычные сообщения без вызова не отправляю Gemini и владельцу "
+            "и храню их только временно в памяти до 2 минут."
         )
 
 
@@ -56,6 +60,8 @@ async def group_mops_trigger(update: Update, context: ContextTypes.DEFAULT_TYPE)
         and replied_message.from_user.id == context.bot.id
     )
 
+    # Messages without a call are kept only briefly in group RAM context.
+    # They are not sent to Gemini or the owner and are deleted after 120 seconds.
     if not mentioned and not replied_to_mops:
         if text:
             recent_context.append({
@@ -72,7 +78,14 @@ async def group_mops_trigger(update: Update, context: ContextTypes.DEFAULT_TYPE)
         group_context[chat_id] = recent_context[-GROUP_CONTEXT_LIMIT:]
         return
 
-    # Capture the last ten messages, then clear temporary group context.
+    # Update the per-person profile only when Mops is directly called.
+    media_kind_now, _media_info_now = get_message_media(message)
+    interaction_text = text or (
+        f"Отправил(а) {media_kind_now}" if media_kind_now else "Ответил(а) на сообщение Мопса"
+    )
+    record_interaction(user, interaction_text)
+
+    # Capture recent group messages, then clear temporary context.
     context_lines = [item["text"] for item in recent_context[-GROUP_CONTEXT_LIMIT:]]
     group_context.pop(chat_id, None)
 
@@ -100,12 +113,13 @@ async def group_mops_trigger(update: Update, context: ContextTypes.DEFAULT_TYPE)
     if replied_text:
         prompt_parts.append(f"Сообщение Мопса, на которое ответили: {replied_text}")
 
-    if getattr(media_message, "document", None) and media_kind is None and (mentioned or replied_to_mops):
+    if getattr(media_message, "document", None) and media_kind is None:
         await message.reply_text(
             "Гав! Я пока умею рассматривать фотографии и видео, "
             "а этот файл не распознал как видео. 🐶"
         )
         return
+
     if context_lines:
         prompt_parts.append(
             "Последние реплики группы для краткого контекста:\n" + "\n".join(context_lines)
@@ -130,7 +144,7 @@ async def group_mops_trigger(update: Update, context: ContextTypes.DEFAULT_TYPE)
     try:
         if media_kind == "photo":
             image_bytes = await download_photo(context, media_message)
-            ai_answer, sticker_type = await generate_text_response(
+            ai_answer, sticker_type, is_joke = await generate_text_response(
                 user.id,
                 [],
                 prompt,
@@ -138,20 +152,23 @@ async def group_mops_trigger(update: Update, context: ContextTypes.DEFAULT_TYPE)
             )
         elif media_kind == "video":
             video_bytes, mime_type, _filename = await download_video(context, media_info)
-            ai_answer, sticker_type = await generate_video_response(
+            ai_answer, sticker_type, is_joke = await generate_video_response(
                 user.id,
                 prompt,
                 video_bytes,
                 mime_type,
             )
         else:
-            ai_answer, sticker_type = await generate_text_response(
+            ai_answer, sticker_type, is_joke = await generate_text_response(
                 user.id,
                 [],
                 prompt,
             )
 
         await message.reply_text(ai_answer)
+
+        if is_joke:
+            record_joke(user.id, ai_answer)
 
         if sticker_type:
             await send_context_sticker(

@@ -13,27 +13,38 @@ from config import (
     MAX_VIDEO_PROCESSING_SECONDS,
     get_system_instruction,
 )
+from profile_store import get_profile_prompt
 
 
 gemini_client = genai.Client(api_key=GEMINI_API_KEY)
 
 
-def extract_sticker_marker(text):
+def extract_response_markers(text):
+    """Remove internal sticker/joke markers before sending the answer to Telegram."""
     markers = {
         "[[MOPS_STICKER_DOG]]": "dog",
         "[[MOPS_STICKER_HEARTS]]": "hearts",
     }
-    selected = None
+    selected_sticker = None
     for marker, category in markers.items():
         if marker in text:
-            if selected is None:
-                selected = category
+            if selected_sticker is None:
+                selected_sticker = category
             text = text.replace(marker, "")
-    return text.strip(), selected
+
+    is_joke = "[[MOPS_JOKE]]" in text
+    text = text.replace("[[MOPS_JOKE]]", "")
+    return text.strip(), selected_sticker, is_joke
+
+
+def _personalized_instruction(user_id):
+    base = get_system_instruction(user_id)
+    memory = get_profile_prompt(user_id)
+    return base + "\n\n" + memory
 
 
 async def generate_text_response(user_id, history, prompt, image_bytes=None):
-    """Generate text or image-aware reply using the existing generateContent API."""
+    """Generate text or image-aware reply using Gemini and personal profile memory."""
     recent_history = list(history[-12:])
     parts = [types.Part.from_text(text=prompt)]
     if image_bytes is not None:
@@ -57,7 +68,7 @@ async def generate_text_response(user_id, history, prompt, image_bytes=None):
         model=MODEL_NAME,
         contents=contents,
         config=types.GenerateContentConfig(
-            system_instruction=get_system_instruction(user_id),
+            system_instruction=_personalized_instruction(user_id),
             max_output_tokens=600,
         ),
     )
@@ -65,7 +76,7 @@ async def generate_text_response(user_id, history, prompt, image_bytes=None):
     answer = (response.text or "").strip()
     if not answer:
         answer = "Хм... Я что-то хотел сказать, но мысль убежала за хвостом. 🐶"
-    return extract_sticker_marker(answer)
+    return extract_response_markers(answer)
 
 
 def _file_state_name(file_info):
@@ -108,8 +119,6 @@ async def generate_video_response(user_id, prompt, video_bytes, mime_type):
             mime_type=mime_type,
         )
 
-        # Files.upload/get/delete are synchronous in the Python SDK;
-        # run them in a worker thread so Telegram polling stays responsive.
         uploaded_file = await asyncio.to_thread(
             gemini_client.files.upload,
             file=temp_path,
@@ -143,14 +152,14 @@ async def generate_video_response(user_id, prompt, video_bytes, mime_type):
                 },
                 {"type": "text", "text": prompt},
             ],
-            system_instruction=get_system_instruction(user_id),
+            system_instruction=_personalized_instruction(user_id),
             timeout=240,
         )
 
         answer = (getattr(interaction, "output_text", None) or "").strip()
         if not answer:
             answer = "Гав... Я посмотрел видео, но мысль убежала за хвостом. 🐶"
-        return extract_sticker_marker(answer)
+        return extract_response_markers(answer)
 
     finally:
         if uploaded_file is not None and getattr(uploaded_file, "name", None):
