@@ -23,7 +23,7 @@ MODEL_NAME = "gemini-3.5-flash-lite"
 MOPS_BROTHER_IDS = {1044502892}
 
 # Group context is kept only in RAM and only used when Mops is called.
-GROUP_CONTEXT_LIMIT = 10
+GROUP_CONTEXT_LIMIT = 100
 GROUP_CONTEXT_TTL_SECONDS = 120
 
 # Telegram Bot API getFile download limit is 20 MB. Keep a small safety margin.
