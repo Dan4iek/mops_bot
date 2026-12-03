@@ -142,7 +142,7 @@ config=types.GenerateContentConfig(
     max_output_tokens=600
 )
             )
-        )
+        
 
         ai_answer = (response.text or "").strip()
 
