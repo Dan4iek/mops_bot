@@ -1,6 +1,7 @@
 import os
 import logging
 import time
+import random
 
 from google import genai
 from google.genai import types
@@ -108,6 +109,19 @@ SYSTEM_INSTRUCTION = """
 - Если вопрос серьёзный, сначала ответь по существу.
 - Используй эмодзи 👑🐶✨🔥, но без перебора.
 
+ВЫБОР СТИКЕРА (ВНУТРЕННЯЯ МЕТКА):
+В конце ответа добавляй не более ОДНОЙ технической метки,
+если ситуация соответствует категории:
+- [[MOPS_STICKER_DOG]] — для странного, нелепого,
+  абсурдного или неожиданно смешного вопроса.
+- [[MOPS_STICKER_HEARTS]] — для неловкого, смущающего,
+  романтического или философского вопроса, например о смысле жизни,
+  чувствах или сущности бытия.
+Если обе категории подходят, выбери только одну наиболее подходящую.
+Для обычных сообщений метку не добавляй.
+Метка должна быть отдельной последней строкой и не должна объясняться.
+Программа удалит её до отправки ответа пользователю.
+
 ГЛАВНАЯ ЦЕЛЬ:
 Быть забавным виртуальным другом-мопсом,
 с которым приятно общаться.
@@ -149,7 +163,7 @@ conversations = {}
 admin_reply_targets = {}
 
 # Temporary group context:
-# - at most two recent non-triggering text messages per group;
+# - at most GROUP_CONTEXT_LIMIT recent non-triggering text messages per group;
 # - kept in RAM only;
 # - expires after two minutes;
 # - sent to Gemini only if Mops is explicitly called;
@@ -157,6 +171,19 @@ admin_reply_targets = {}
 group_context = {}
 GROUP_CONTEXT_LIMIT = 10
 GROUP_CONTEXT_TTL_SECONDS = 120
+
+# Публичный набор стикеров из ссылки пользователя.
+STICKER_SET_NAME = "Uzhas9314"
+# Каждый подходящий тип стикера отправляется с вероятностью 1 к 5.
+STICKER_SEND_PROBABILITY = 0.20
+# Какие эмодзи привязаны к нужным стикерам в наборе.
+STICKER_EMOJI_MAP = {
+    "dog": {"🐶", "🐕"},
+    "hearts": {"😍", "🥰"},
+}
+# Кэш file_id по категориям стикеров.
+STICKERS_BY_TYPE = None
+STICKER_RETRY_AFTER = 0.0
 
 
 # ==========================================
@@ -183,6 +210,23 @@ def split_text(text, limit=3900):
     if text:
         parts.append(text)
     return parts
+
+
+def extract_sticker_marker(text):
+    """Remove hidden Gemini markers and return the selected sticker category."""
+    markers = {
+        "[[MOPS_STICKER_DOG]]": "dog",
+        "[[MOPS_STICKER_HEARTS]]": "hearts",
+    }
+
+    sticker_type = None
+    for marker, category in markers.items():
+        if marker in text:
+            if sticker_type is None:
+                sticker_type = category
+            text = text.replace(marker, "")
+
+    return text.strip(), sticker_type
 
 
 async def notify_admin(context, user, title, content):
@@ -224,6 +268,111 @@ def get_fresh_group_context(chat_id, now):
     else:
         group_context.pop(chat_id, None)
     return group_context.get(chat_id, [])
+
+
+async def get_stickers_by_type(bot):
+    """Load sticker file IDs and sort them by their associated emoji."""
+    global STICKERS_BY_TYPE, STICKER_RETRY_AFTER
+
+    if STICKERS_BY_TYPE is not None:
+        return STICKERS_BY_TYPE
+
+    if time.monotonic() < STICKER_RETRY_AFTER:
+        return {"dog": [], "hearts": []}
+
+    try:
+        sticker_set = await bot.get_sticker_set(name=STICKER_SET_NAME)
+        found = {"dog": [], "hearts": []}
+        seen_emojis = set()
+
+        for sticker in sticker_set.stickers:
+            emoji = getattr(sticker, "emoji", None)
+            if not emoji:
+                continue
+
+            seen_emojis.add(emoji)
+            for category, accepted_emojis in STICKER_EMOJI_MAP.items():
+                if emoji in accepted_emojis:
+                    found[category].append(sticker.file_id)
+
+        STICKERS_BY_TYPE = found
+        logging.info(
+            "Загружен набор %s: собачьих стикеров %s, с сердечками %s. Эмодзи в наборе: %s",
+            STICKER_SET_NAME,
+            len(found["dog"]),
+            len(found["hearts"]),
+            ", ".join(sorted(seen_emojis)) if seen_emojis else "не указаны",
+        )
+
+        if not found["dog"]:
+            logging.warning(
+                "В наборе %s не найден стикер с эмодзи 🐶 или 🐕",
+                STICKER_SET_NAME,
+            )
+        if not found["hearts"]:
+            logging.warning(
+                "В наборе %s не найден стикер с эмодзи 😍 или 🥰",
+                STICKER_SET_NAME,
+            )
+
+        return STICKERS_BY_TYPE
+
+    except Exception:
+        logging.exception("Не удалось загрузить набор стикеров %s", STICKER_SET_NAME)
+        STICKER_RETRY_AFTER = time.monotonic() + 300
+        return {"dog": [], "hearts": []}
+
+
+async def send_context_sticker(
+    context,
+    chat_id,
+    sticker_type,
+    admin_user_id=None,
+    force=False,
+):
+    """Send the selected sticker type with a 20% chance after a matching reply."""
+    if sticker_type not in STICKER_EMOJI_MAP:
+        return False
+
+    if not force and random.random() >= STICKER_SEND_PROBABILITY:
+        return False
+
+    stickers_by_type = await get_stickers_by_type(context.bot)
+    available = stickers_by_type.get(sticker_type, [])
+
+    if not available:
+        logging.warning(
+            "Нет подходящих стикеров категории %s в наборе %s",
+            sticker_type,
+            STICKER_SET_NAME,
+        )
+        return False
+
+    sticker_id = random.choice(available)
+
+    try:
+        await context.bot.send_sticker(
+            chat_id=chat_id,
+            sticker=sticker_id,
+        )
+
+        # В личном чате копируем стикер владельцу и разрешаем ответить на него.
+        if admin_user_id is not None and admin_user_id != ADMIN_ID:
+            admin_sticker_message = await context.bot.send_sticker(
+                chat_id=ADMIN_ID,
+                sticker=sticker_id,
+            )
+            admin_reply_targets[admin_sticker_message.message_id] = admin_user_id
+
+        return True
+
+    except Exception:
+        logging.exception(
+            "Не удалось отправить стикер категории %s из набора %s",
+            sticker_type,
+            STICKER_SET_NAME,
+        )
+        return False
 
 
 # ==========================================
@@ -337,6 +486,36 @@ async def reply_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
 
 
+async def sticker_test(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Owner-only command that tests both selected sticker types."""
+    if not update.effective_chat or update.effective_chat.type != "private":
+        return
+
+    if update.effective_user.id != ADMIN_ID:
+        return
+
+    dog_sent = await send_context_sticker(
+        context,
+        chat_id=update.effective_chat.id,
+        sticker_type="dog",
+        force=True,
+    )
+    hearts_sent = await send_context_sticker(
+        context,
+        chat_id=update.effective_chat.id,
+        sticker_type="hearts",
+        force=True,
+    )
+
+    await update.effective_message.reply_text(
+        "Результат проверки стикеров:\n"
+        f"🐶 Собачий: {'найден и отправлен' if dog_sent else 'не найден'}\n"
+        f"😍 С сердечками: {'найден и отправлен' if hearts_sent else 'не найден'}\n\n"
+        "Если какой-то стикер не найден, проверь Deploy Logs: "
+        "там будет список эмодзи, привязанных к стикерам набора."
+    )
+
+
 # ==========================================
 # 6. OWNER REPLIES TO ADMIN NOTIFICATIONS
 # ==========================================
@@ -425,8 +604,10 @@ async def answer(update: Update, context: ContextTypes.DEFAULT_TYPE):
         ai_answer = (response.text or "").strip()
         if not ai_answer:
             ai_answer = "Хм... Я что-то хотел сказать, но мысль убежала за хвостом. 🐶"
+        ai_answer, sticker_type = extract_sticker_marker(ai_answer)
 
     except Exception as error:
+        sticker_type = None
         logging.exception("Ошибка при обращении к Gemini")
         error_code = getattr(error, "code", None)
 
@@ -455,6 +636,15 @@ async def answer(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await message.reply_text(part)
 
     await notify_admin(context, user, "🐶 ОТВЕТ МОПСА", ai_answer)
+
+    # If Gemini selected a sticker category, send that sticker with 20% probability.
+    if sticker_type:
+        await send_context_sticker(
+            context,
+            chat_id=message.chat_id,
+            sticker_type=sticker_type,
+            admin_user_id=user.id,
+        )
 
 
 # ==========================================
@@ -611,8 +801,17 @@ async def group_mops_trigger(update: Update, context: ContextTypes.DEFAULT_TYPE)
         ai_answer = (response.text or "").strip()
         if not ai_answer:
             ai_answer = "Гав? Я немного задумался. 🐶"
+        ai_answer, sticker_type = extract_sticker_marker(ai_answer)
 
         await message.reply_text(ai_answer)
+
+        # Send only the sticker type chosen by Gemini, with 20% probability.
+        if sticker_type:
+            await send_context_sticker(
+                context,
+                chat_id=chat_id,
+                sticker_type=sticker_type,
+            )
 
     except Exception:
         logging.exception("Ошибка обработки вызванного сообщения в группе")
@@ -649,6 +848,7 @@ def main():
     app.add_handler(CommandHandler("help", help_command))
     app.add_handler(CommandHandler("reset", reset))
     app.add_handler(CommandHandler("reply", reply_command))
+    app.add_handler(CommandHandler("sticker_test", sticker_test))
 
     app.add_handler(
         MessageHandler(
@@ -683,7 +883,7 @@ def main():
         )
     )
 
-    logging.info("Мопс проснулся и ждёт слово «мопс» или Reply на своё сообщение!")
+    logging.info("Мопс проснулся: ждёт вызов по слову, Reply и иногда отправляет стикеры!")
     app.run_polling()
 
 
