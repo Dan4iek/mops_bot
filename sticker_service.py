@@ -6,47 +6,58 @@ from config import (
     ADMIN_ID,
     STICKER_EMOJI_MAP,
     STICKER_SEND_PROBABILITY,
-    STICKER_SET_NAME,
+    STICKER_SET_NAMES,
 )
 import state
 from state import admin_reply_targets
 
 
 async def get_stickers_by_type(bot):
-    """Load file IDs from the public Telegram sticker set and group by emoji."""
-    if state.stickers_by_type is not None:
-        return state.stickers_by_type
+    """Load file IDs from all configured public sticker sets, grouped by emoji."""
+    categories_by_set = {}
+    for category, set_name in STICKER_SET_NAMES.items():
+        categories_by_set.setdefault(set_name, []).append(category)
 
-    if time.monotonic() < state.sticker_retry_after:
-        return {"dog": [], "hearts": []}
+    for set_name, categories in categories_by_set.items():
+        # If all categories from this set are cached, do not request it again.
+        if all(category in state.stickers_by_type for category in categories):
+            continue
 
-    try:
-        sticker_set = await bot.get_sticker_set(name=STICKER_SET_NAME)
-        found = {"dog": [], "hearts": []}
-        seen_emojis = set()
+        retry_after = state.sticker_retry_after.get(set_name, 0.0)
+        if time.monotonic() < retry_after:
+            for category in categories:
+                state.stickers_by_type.setdefault(category, [])
+            continue
 
-        for sticker in sticker_set.stickers:
-            emoji = getattr(sticker, "emoji", None)
-            if not emoji:
-                continue
-            seen_emojis.add(emoji)
-            for category, accepted in STICKER_EMOJI_MAP.items():
-                if emoji in accepted:
-                    found[category].append(sticker.file_id)
+        try:
+            sticker_set = await bot.get_sticker_set(name=set_name)
+            found = {category: [] for category in categories}
+            seen_emojis = set()
 
-        state.stickers_by_type = found
-        logging.info(
-            "Стикеры загружены: dog=%s, hearts=%s, emoji=%s",
-            len(found["dog"]),
-            len(found["hearts"]),
-            ", ".join(sorted(seen_emojis)) if seen_emojis else "не указаны",
-        )
-        return found
+            for sticker in sticker_set.stickers:
+                emoji = getattr(sticker, "emoji", None)
+                if emoji:
+                    seen_emojis.add(emoji)
 
-    except Exception:
-        logging.exception("Не удалось загрузить набор стикеров %s", STICKER_SET_NAME)
-        state.sticker_retry_after = time.monotonic() + 300
-        return {"dog": [], "hearts": []}
+                for category in categories:
+                    if emoji in STICKER_EMOJI_MAP.get(category, set()):
+                        found[category].append(sticker.file_id)
+
+            state.stickers_by_type.update(found)
+            logging.info(
+                "Стикеры загружены: set=%s, %s, emoji=%s",
+                set_name,
+                ", ".join(f"{category}={len(found[category])}" for category in categories),
+                ", ".join(sorted(seen_emojis)) if seen_emojis else "не указаны",
+            )
+
+        except Exception:
+            logging.exception("Не удалось загрузить набор стикеров %s", set_name)
+            state.sticker_retry_after[set_name] = time.monotonic() + 300
+            for category in categories:
+                state.stickers_by_type.setdefault(category, [])
+
+    return state.stickers_by_type
 
 
 async def send_context_sticker(
@@ -59,12 +70,18 @@ async def send_context_sticker(
     if sticker_type not in STICKER_EMOJI_MAP:
         return False
 
+    # A sticker is sent about once in five responses marked as suitable by Gemini.
     if not force and random.random() >= STICKER_SEND_PROBABILITY:
         return False
 
     choices = await get_stickers_by_type(context.bot)
     available = choices.get(sticker_type, [])
     if not available:
+        logging.warning(
+            "Для категории %s не найдено стикеров. Проверь emoji в наборе %s",
+            sticker_type,
+            STICKER_SET_NAMES.get(sticker_type),
+        )
         return False
 
     sticker_id = random.choice(available)
@@ -87,12 +104,25 @@ async def send_context_sticker(
 async def sticker_test(update, context):
     if update.effective_user.id != ADMIN_ID:
         return
+
     chat_id = update.effective_chat.id
-    dog_sent = await send_context_sticker(context, chat_id, "dog", force=True)
-    hearts_sent = await send_context_sticker(context, chat_id, "hearts", force=True)
+    results = []
+    for category, label in (
+        ("dog", "🐶 Собачий"),
+        ("hearts", "😍 С сердечками"),
+        ("sad", "😔 Грустный"),
+    ):
+        sent = await send_context_sticker(
+            context,
+            chat_id,
+            category,
+            force=True,
+        )
+        results.append(f"{label}: {'отправлен' if sent else 'не найден'}")
+
     await update.effective_message.reply_text(
         "Проверка стикеров:\n"
-        f"🐶 Собачий: {'отправлен' if dog_sent else 'не найден'}\n"
-        f"😍 С сердечками: {'отправлен' if hearts_sent else 'не найден'}\n\n"
-        "Если стикер не найден, проверь emoji в настройках набора."
+        + "\n".join(results)
+        + "\n\nГрустный стикер берётся из набора myttcore по emoji 😔. "
+        "Если он не найден, проверь emoji у стикера в наборе."
     )

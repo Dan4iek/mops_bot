@@ -70,7 +70,7 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "/reply ID текст — ручной ответ другу\n"
             "/mopsinfo ID — посмотреть память о пользователе\n"
             "/nickname ID имя — задать прозвище\n"
-            "/sticker_test — проверить оба стикера\n"
+            "/sticker_test — проверить все три стикера\n"
             "/privacy — посмотреть, какие данные обрабатываются\n\n"
             "Также можно нажать Reply на уведомлении о сообщении друга."
         )

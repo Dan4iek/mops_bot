@@ -44,22 +44,7 @@ def _is_serious_prompt(text):
     return any(cue in lowered for cue in SERIOUS_CUES)
 
 
-def extract_response_markers(text):
-    """Remove internal sticker/joke markers before sending the answer to Telegram."""
-    markers = {
-        "[[MOPS_STICKER_DOG]]": "dog",
-        "[[MOPS_STICKER_HEARTS]]": "hearts",
-    }
-    selected_sticker = None
-    for marker, category in markers.items():
-        if marker in text:
-            if selected_sticker is None:
-                selected_sticker = category
-            text = text.replace(marker, "")
-
-    is_joke = "[[MOPS_JOKE]]" in text
-    text = text.replace("[[MOPS_JOKE]]", "")
-    return text.strip(), selected_sticker, is_joke
+from response_markers import extract_response_markers
 
 
 def _personalized_instruction(user_id, current_prompt=""):
