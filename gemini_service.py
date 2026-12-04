@@ -38,21 +38,45 @@ SERIOUS_INSTRUCTION = """
 После ответа можно добавить одну короткую мопсячью реплику, если она уместна.
 """.strip()
 
+SERIOUS_MODE_INSTRUCTION = """
+ПОЛЬЗОВАТЕЛЬ ЯВНО ВКЛЮЧИЛ РЕЖИМ «МОПС ПО СЕРЬЁЗНОМУ».
+На этот ответ полностью отложи комедийную роль Мопса.
+- Отвечай вдумчиво, точно и по существу, как компетентный помощник.
+- Не используй гавканье, шутки про корм, лапы, хвост, собачьи обращения,
+  сценические ремарки и эмодзи.
+- Не пытайся специально казаться глуповатым.
+- Сначала дай прямой ответ, затем объясни логику и важные нюансы.
+- Для сложного вопроса используй короткие разделы или нумерованные шаги.
+- Разделяй подтверждённые сведения, предположения и неизвестное.
+- Не выдумывай факты, источники, цифры, цитаты или личный опыт.
+- Если данных недостаточно, обозначь, чего именно не хватает.
+- Если вопрос касается актуальных правил, цен, законов, событий или версий ПО,
+  не заявляй, что проверил актуальность, если у тебя нет свежих источников.
+- Если пользователь просит код, дай цельный и применимый пример и укажи важные ограничения.
+- Не добавляй игровые стикерные или шутливые служебные метки.
+Этот режим имеет приоритет над шуточной личностью, специальными обращениями,
+режимом брата-мопса и комедийным протоколом Лукуши на время одного ответа.
+""".strip()
+
 
 def _is_serious_prompt(text):
     lowered = (text or "").casefold()
     return any(cue in lowered for cue in SERIOUS_CUES)
 
 
-from response_markers import extract_response_markers
+from response_markers import parse_generated_answer
 
 
-def _personalized_instruction(user_id, current_prompt=""):
+
+def _personalized_instruction(user_id, current_prompt="", serious_mode=False):
     instruction = get_system_instruction(user_id)
     memory = get_profile_prompt(user_id)
     if _is_serious_prompt(current_prompt):
         instruction += "\n\n" + SERIOUS_INSTRUCTION
-    return instruction + "\n\n" + memory
+    instruction += "\n\n" + memory
+    if serious_mode:
+        instruction += "\n\n" + SERIOUS_MODE_INSTRUCTION
+    return instruction
 
 
 def _history_as_text(history, max_items=10, max_chars=5000):
@@ -70,7 +94,13 @@ def _history_as_text(history, max_items=10, max_chars=5000):
     return result[-max_chars:]
 
 
-async def generate_text_response(user_id, history, prompt, image_bytes=None):
+async def generate_text_response(
+    user_id,
+    history,
+    prompt,
+    image_bytes=None,
+    serious_mode=False,
+):
     """Generate text or image-aware reply using Gemini and personal profile memory."""
     recent_history = list(history[-12:]) if history else []
     parts = [types.Part.from_text(text=prompt)]
@@ -96,15 +126,19 @@ async def generate_text_response(user_id, history, prompt, image_bytes=None):
         model=MODEL_NAME,
         contents=contents,
         config=types.GenerateContentConfig(
-            system_instruction=_personalized_instruction(user_id, prompt),
-            max_output_tokens=MAX_OUTPUT_TOKENS,
+            system_instruction=_personalized_instruction(user_id, prompt, serious_mode),
+            max_output_tokens=900 if serious_mode else MAX_OUTPUT_TOKENS,
         ),
     )
 
     answer = (response.text or "").strip()
     if not answer:
-        answer = "Хм... Я что-то хотел сказать, но мысль убежала за хвостом. 🐶"
-    return extract_response_markers(answer)
+        answer = (
+            "Не получилось сформировать содержательный ответ."
+            if serious_mode
+            else "Хм... Я что-то хотел сказать, но мысль убежала за хвостом. 🐶"
+        )
+    return parse_generated_answer(answer, serious_mode)
 
 
 def _file_state_name(file_info):
@@ -128,7 +162,14 @@ def _mime_extension(mime_type):
     }.get(mime_type, ".mp4")
 
 
-async def generate_video_response(user_id, prompt, video_bytes, mime_type, history=None):
+async def generate_video_response(
+    user_id,
+    prompt,
+    video_bytes,
+    mime_type,
+    history=None,
+    serious_mode=False,
+):
     """Upload a Telegram video to Gemini Files API, analyze it, then delete it."""
     temp_path = None
     uploaded_file = None
@@ -190,14 +231,20 @@ async def generate_video_response(user_id, prompt, video_bytes, mime_type, histo
                 },
                 {"type": "text", "text": effective_prompt},
             ],
-            system_instruction=_personalized_instruction(user_id, effective_prompt),
+            system_instruction=_personalized_instruction(
+                user_id, effective_prompt, serious_mode
+            ),
             timeout=240,
         )
 
         answer = (getattr(interaction, "output_text", None) or "").strip()
         if not answer:
-            answer = "Гав... Я посмотрел видео, но мысль убежала за хвостом. 🐶"
-        return extract_response_markers(answer)
+            answer = (
+                "Не получилось сформировать анализ видео."
+                if serious_mode
+                else "Гав... Я посмотрел видео, но мысль убежала за хвостом. 🐶"
+            )
+        return parse_generated_answer(answer, serious_mode)
 
     finally:
         if uploaded_file is not None and getattr(uploaded_file, "name", None):
@@ -223,6 +270,7 @@ async def generate_document_response(
     mime_type,
     filename,
     history=None,
+    serious_mode=False,
 ):
     """Upload a PDF/Office document to Gemini, analyze it, then delete it."""
     temp_path = None
@@ -290,14 +338,20 @@ async def generate_document_response(
                 },
                 {"type": "text", "text": effective_prompt},
             ],
-            system_instruction=_personalized_instruction(user_id, effective_prompt),
+            system_instruction=_personalized_instruction(
+                user_id, effective_prompt, serious_mode
+            ),
             timeout=240,
         )
 
         answer = (getattr(interaction, "output_text", None) or "").strip()
         if not answer:
-            answer = "Гав... Я изучил документ, но мысль убежала за хвостом. Попробуй спросить конкретнее. 🐶"
-        return extract_response_markers(answer)
+            answer = (
+                "Не получилось сформировать анализ документа."
+                if serious_mode
+                else "Гав... Я изучил документ, но мысль убежала за хвостом. Попробуй спросить конкретнее. 🐶"
+            )
+        return parse_generated_answer(answer, serious_mode)
 
     finally:
         if uploaded_file is not None and getattr(uploaded_file, "name", None):

@@ -19,3 +19,11 @@ def extract_response_markers(text):
     is_joke = "[[MOPS_JOKE]]" in text
     text = text.replace("[[MOPS_JOKE]]", "")
     return text.strip(), selected_sticker, is_joke
+
+
+def parse_generated_answer(text, serious_mode=False):
+    """Remove internal markers and suppress playful stickers in serious mode."""
+    parsed = extract_response_markers(text or "")
+    if serious_mode:
+        return parsed[0], None, False
+    return parsed

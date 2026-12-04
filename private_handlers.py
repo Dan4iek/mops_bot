@@ -15,6 +15,11 @@ from media import get_message_media, download_photo, download_video
 from document_reader import get_document_info, download_document, extract_text_document, supported_document_extensions
 from gemini_service import generate_text_response, generate_video_response, generate_document_response
 from sticker_service import send_context_sticker, sticker_test
+from serious_mode import (
+    extract_serious_trigger,
+    set_pending_serious,
+    consume_pending_serious,
+)
 from profile_store import (
     append_assistant_message,
     append_conversation_turns,
@@ -84,6 +89,7 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "/myprofile — посмотреть, что Мопс обо мне запомнил\n"
             "/nickname Имя — выбрать прозвище\n"
             "/forget — удалить сохранённую память о тебе\n"
+            "«мопс по серьёзному» — следующий ответ без шуток\n"
             "/privacy — узнать о данных и памяти\n"
             "/help — показать помощь"
         )
@@ -271,8 +277,27 @@ async def answer(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await handle_admin_message(update, context)
         return
 
-    user_text = (message.text or "").strip()
-    if not user_text:
+    original_text = (message.text or "").strip()
+    if not original_text:
+        return
+
+    user_text, explicit_serious_mode = extract_serious_trigger(original_text)
+    pending_serious_mode = consume_pending_serious("private", user.id)
+    serious_mode = explicit_serious_mode or pending_serious_mode
+
+    # The phrase can be sent separately to arm serious mode for the next message.
+    if explicit_serious_mode and not user_text:
+        set_pending_serious("private", user.id)
+        await notify_admin(
+            context, user, "📩 СООБЩЕНИЕ ПОЛЬЗОВАТЕЛЯ", original_text
+        )
+        acknowledgement = "Понял. Следующий вопрос разберу серьёзно, без мопсячьих шуток."
+        await message.reply_text(acknowledgement)
+        await notify_admin(context, user, "🐶 ОТВЕТ МОПСА", acknowledgement)
+        return
+
+    # If a trigger phrase was used with a question, do not send the trigger itself to Gemini.
+    if not user_text and not serious_mode:
         return
 
     if len(user_text) > 4000:
@@ -281,8 +306,8 @@ async def answer(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
 
-    record_interaction(user, user_text)
-    await notify_admin(context, user, "📩 СООБЩЕНИЕ ПОЛЬЗОВАТЕЛЯ", user_text)
+    record_interaction(user, user_text or original_text)
+    await notify_admin(context, user, "📩 СООБЩЕНИЕ ПОЛЬЗОВАТЕЛЯ", original_text)
 
     history = load_conversation(user.id)
     try:
@@ -290,6 +315,7 @@ async def answer(update: Update, context: ContextTypes.DEFAULT_TYPE):
             user.id,
             history,
             user_text,
+            serious_mode=serious_mode,
         )
     except Exception as error:
         logging.exception("Ошибка при обращении к Gemini")
@@ -337,7 +363,10 @@ async def handle_private_media(update: Update, context: ContextTypes.DEFAULT_TYP
             "«Кратко перескажи этот PDF». 🐶"
         )
         return
-    caption = (message.caption or "").strip()
+    original_caption = (message.caption or "").strip()
+    caption, explicit_serious_mode = extract_serious_trigger(original_caption)
+    pending_serious_mode = consume_pending_serious("private", user.id)
+    serious_mode = explicit_serious_mode or pending_serious_mode
     history = load_conversation(user.id)
 
     # A Telegram document may be a PDF, Office file or readable text/code file.
@@ -379,6 +408,7 @@ async def handle_private_media(update: Update, context: ContextTypes.DEFAULT_TYP
                     document_info["mime_type"],
                     filename,
                     history=history,
+                    serious_mode=serious_mode,
                 )
             else:
                 document_text = extract_text_document(document_bytes, document_info)
@@ -394,6 +424,7 @@ async def handle_private_media(update: Update, context: ContextTypes.DEFAULT_TYP
                     user.id,
                     history,
                     text_prompt,
+                    serious_mode=serious_mode,
                 )
         except ValueError as error:
             await message.reply_text(f"Гав! {error} 🐶")
@@ -462,6 +493,7 @@ async def handle_private_media(update: Update, context: ContextTypes.DEFAULT_TYP
                 history,
                 prompt,
                 image_bytes=image_bytes,
+                serious_mode=serious_mode,
             )
         else:
             video_bytes, mime_type, _filename = await download_video(context, media_info)
@@ -471,6 +503,7 @@ async def handle_private_media(update: Update, context: ContextTypes.DEFAULT_TYP
                 video_bytes,
                 mime_type,
                 history=history,
+                serious_mode=serious_mode,
             )
     except ValueError as error:
         ai_answer = str(error)
