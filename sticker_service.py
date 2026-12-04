@@ -6,6 +6,7 @@ from config import (
     ADMIN_ID,
     STICKER_EMOJI_MAP,
     STICKER_SEND_PROBABILITY,
+    SAD_STICKER_SEND_PROBABILITY,
     STICKER_SET_NAMES,
 )
 import state
@@ -34,14 +35,28 @@ async def get_stickers_by_type(bot):
             found = {category: [] for category in categories}
             seen_emojis = set()
 
+            all_sticker_ids = []
             for sticker in sticker_set.stickers:
-                emoji = getattr(sticker, "emoji", None)
+                emoji = getattr(sticker, "emoji", None) or ""
                 if emoji:
                     seen_emojis.add(emoji)
+                all_sticker_ids.append(sticker.file_id)
 
+                # Telegram may attach variation selectors or additional emoji
+                # to the sticker metadata. Use substring matching as well.
                 for category in categories:
-                    if emoji in STICKER_EMOJI_MAP.get(category, set()):
+                    wanted = STICKER_EMOJI_MAP.get(category, set())
+                    if emoji in wanted or any(item in emoji for item in wanted):
                         found[category].append(sticker.file_id)
+
+            # Some packs do not expose emoji metadata for every sticker.
+            # The user's myttcore pack is dedicated to the sad reaction, so
+            # fall back to its contents rather than silently never sending one.
+            if "sad" in categories and not found.get("sad") and all_sticker_ids:
+                found["sad"] = all_sticker_ids
+                logging.warning(
+                    "В myttcore нет emoji-меток 😔; использую стикеры набора как fallback"
+                )
 
             state.stickers_by_type.update(found)
             logging.info(
@@ -70,8 +85,14 @@ async def send_context_sticker(
     if sticker_type not in STICKER_EMOJI_MAP:
         return False
 
-    # A sticker is sent about once in five responses marked as suitable by Gemini.
-    if not force and random.random() >= STICKER_SEND_PROBABILITY:
+    # Ordinary reactions remain occasional; the sad sticker is much more
+    # likely after a direct insult, as requested by the bot owner.
+    probability = (
+        SAD_STICKER_SEND_PROBABILITY
+        if sticker_type == "sad"
+        else STICKER_SEND_PROBABILITY
+    )
+    if not force and random.random() >= probability:
         return False
 
     choices = await get_stickers_by_type(context.bot)

@@ -34,9 +34,17 @@ def _get_video_info(message):
         filename = "video_sticker.webm"
         mime_type = "video/webm"
     elif document:
-        file_obj = document
+        # Telegram represents ordinary documents and videos in the same
+        # Message.document field. Only classify it as video when MIME or
+        # extension actually says video; otherwise let document_reader handle it.
         filename = getattr(document, "file_name", None)
         mime_type = getattr(document, "mime_type", None)
+        extension = os.path.splitext(filename or "")[1].lower()
+        detected_mime = mime_type if mime_type in VIDEO_MIME_TYPES else VIDEO_EXTENSION_TO_MIME.get(extension)
+        if detected_mime not in VIDEO_MIME_TYPES:
+            return None
+        file_obj = document
+        mime_type = detected_mime
     else:
         return None
 

@@ -48,6 +48,36 @@ class MediaDetectionTests(unittest.TestCase):
         self.assertEqual(kind, "video")
         self.assertEqual(info["mime_type"], "video/webm")
 
+    def test_text_document_is_not_misclassified_as_video(self):
+        document = SimpleNamespace(
+            file_id="text-file-id",
+            file_size=512,
+            mime_type="text/plain",
+            file_name="notes.txt",
+        )
+        message = SimpleNamespace(
+            photo=None, video=None, video_note=None, animation=None,
+            sticker=None, document=document,
+        )
+        kind, info = get_message_media(message)
+        self.assertIsNone(kind)
+        self.assertIsNone(info)
+
+    def test_video_document_is_still_classified_as_video(self):
+        document = SimpleNamespace(
+            file_id="video-file-id",
+            file_size=2048,
+            mime_type="video/mp4",
+            file_name="clip.mp4",
+        )
+        message = SimpleNamespace(
+            photo=None, video=None, video_note=None, animation=None,
+            sticker=None, document=document,
+        )
+        kind, info = get_message_media(message)
+        self.assertEqual(kind, "video")
+        self.assertEqual(info["mime_type"], "video/mp4")
+
 
 if __name__ == "__main__":
     unittest.main()

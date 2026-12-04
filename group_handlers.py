@@ -14,6 +14,7 @@ from media import get_message_media, download_photo, download_video
 from document_reader import get_document_info, download_document, extract_text_document
 from gemini_service import generate_text_response, generate_video_response, generate_document_response
 from sticker_service import send_context_sticker
+from response_markers import should_react_sad
 from profile_store import record_interaction, record_joke
 from serious_mode import (
     extract_serious_trigger,
@@ -243,6 +244,9 @@ async def group_mops_trigger(update: Update, context: ContextTypes.DEFAULT_TYPE)
                 prompt,
                 serious_mode=serious_mode,
             )
+
+        if not serious_mode and should_react_sad(text):
+            sticker_type = "sad"
 
         await message.reply_text(ai_answer)
 

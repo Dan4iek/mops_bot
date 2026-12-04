@@ -15,6 +15,7 @@ from media import get_message_media, download_photo, download_video
 from document_reader import get_document_info, download_document, extract_text_document, supported_document_extensions
 from gemini_service import generate_text_response, generate_video_response, generate_document_response
 from sticker_service import send_context_sticker, sticker_test
+from response_markers import should_react_sad
 from serious_mode import (
     extract_serious_trigger,
     set_pending_serious,
@@ -330,6 +331,9 @@ async def answer(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await notify_admin(context, user, "⚠️ ОШИБКА GEMINI", f"Код: {error_code or 'неизвестен'}\nТип: {type(error).__name__}")
         await notify_admin(context, user, "🐶 ОТВЕТ МОПСА", ai_answer)
         return
+
+    if not serious_mode and should_react_sad(user_text):
+        sticker_type = "sad"
 
     append_conversation_turns(user.id, user_text, ai_answer)
     if is_joke:

@@ -27,3 +27,27 @@ def parse_generated_answer(text, serious_mode=False):
     if serious_mode:
         return parsed[0], None, False
     return parsed
+
+
+_DIRECT_INSULT_WORDS = (
+    "туп", "дурак", "идиот", "дебил", "кретин", "лох", "урод",
+    "мраз", "ничтож", "бесполез", "твар", "говно", "сволоч",
+    "заткнись", "отвали", "ненавижу тебя", "ты бесишь", "ты достал",
+    "пошёл нах", "пошел нах", "пошёл на х", "пошел на х",
+)
+_DIRECT_TARGET_WORDS = ("мопс", "ты", "тебя", "тебе", "твой", "твоя", "твоё", "твою", "бот")
+
+def should_react_sad(user_text):
+    """Detect a likely insult directed at Mops, not profanity about a third party."""
+    import re
+
+    text = (user_text or "").casefold().replace("ё", "е")
+    if not text.strip():
+        return False
+    has_insult = any(word.replace("ё", "е") in text for word in _DIRECT_INSULT_WORDS)
+    if not has_insult:
+        return False
+    has_target = any(re.search(rf"\b{re.escape(word.replace('ё', 'е'))}\b", text) for word in _DIRECT_TARGET_WORDS)
+    # Direct second-person insults can omit an explicit name: e.g. «дебил».
+    # Keep a narrow fallback for short messages to avoid reacting to third-party talk.
+    return has_target or len(text.split()) <= 2

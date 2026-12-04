@@ -38,6 +38,7 @@ STICKER_SET_NAMES = {
     "sad": "myttcore",
 }
 STICKER_SEND_PROBABILITY = 0.20
+SAD_STICKER_SEND_PROBABILITY = 0.80
 STICKER_EMOJI_MAP = {
     "dog": {"🐶", "🐕"},
     "hearts": {"😍", "🥰"},

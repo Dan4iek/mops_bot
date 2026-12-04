@@ -9,7 +9,7 @@ os.environ.setdefault("ADMIN_ID", "123456789")
 
 import state
 from config import STICKER_SET_NAMES, STICKER_EMOJI_MAP
-from response_markers import extract_response_markers
+from response_markers import extract_response_markers, should_react_sad
 from sticker_service import get_stickers_by_type
 
 
@@ -69,6 +69,25 @@ class SadStickerTests(unittest.TestCase):
         self.assertEqual(text, "Привет, мопс! Как дела?")
         self.assertIsNone(sticker_type)
         self.assertFalse(is_joke)
+
+    def test_sad_pack_falls_back_when_telegram_omits_emoji_metadata(self):
+        class NoEmojiBot:
+            async def get_sticker_set(self, name):
+                if name == "Uzhas9314":
+                    return SimpleNamespace(stickers=[])
+                return SimpleNamespace(stickers=[
+                    SimpleNamespace(file_id="sad-fallback-1", emoji=None),
+                    SimpleNamespace(file_id="sad-fallback-2", emoji=None),
+                ])
+
+        result = asyncio.run(get_stickers_by_type(NoEmojiBot()))
+        self.assertEqual(result["sad"], ["sad-fallback-1", "sad-fallback-2"])
+
+    def test_direct_insults_trigger_sad_reaction(self):
+        self.assertTrue(should_react_sad("мопс ты тупой"))
+        self.assertTrue(should_react_sad("ты дебил"))
+        self.assertFalse(should_react_sad("этот человек идиот"))
+        self.assertFalse(should_react_sad("я не согласен с тобой"))
 
 
 if __name__ == "__main__":
