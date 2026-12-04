@@ -28,20 +28,31 @@ MOODS = {
 MOOD_DURATIONS = (45 * 60, 120 * 60)
 
 TEASING_PATTERNS = [
-    r"\bты\s+(?:туп(?:ой|ая)?|дурак|дура|идиот|идиотка|лох)\b",
-    r"\bмопс\s+(?:туп(?:ой|ая)?|дурак|идиот|бесполезный)\b",
+    # Direct insults addressed to the bot; insults about a third person do not count.
+    r"\bты\s+(?:туп(?:ой|ая|ица)?|дурак|дура|идиот(?:ка)?|лох|еблан|долбо[её]б|говно|мудак|скотина|чмо)\b",
+    r"\bмопс(?:ик)?\s*[,!:]?\s*(?:ты\s+)?(?:туп(?:ой|ая|ица)?|дурак|дура|идиот(?:ка)?|лох|еблан|говно|бесполезный|мудак|чмо)\b",
     r"\bтупый\s+мопс\b",
     r"\bплохой\s+мопс\b",
     r"\bбесполезный\s+мопс\b",
     r"\bзаткнись\b",
-    r"\bотвали,?\s+мопс\b",
+    r"\bотвали[,!]?\s*(?:от\s+меня[,!]?\s*)?(?:мопс)?\b",
+    r"\bиди\s+нахуй\b",
+    r"\bпош[её]л\s+нахуй\b",
 ]
 APOLOGY_PATTERN = re.compile(
     r"\b(извини|прости|сорри|не\s+обижайся|я\s+не\s+хотел)\b",
     re.IGNORECASE,
 )
 LAUGH_PATTERN = re.compile(
-    r"(ахах|хах|хех|лол|ржу|смешно|😂|🤣|😆|😹)",
+    r"(ахах|хах|хех|лол|ржу|😂|🤣|😆|😹|смешно)",
+    re.IGNORECASE,
+)
+NOT_LAUGHING_PATTERN = re.compile(
+    r"\bне\s+(?:смешно|смеюсь|смешит)\b",
+    re.IGNORECASE,
+)
+PRAISE_PATTERN = re.compile(
+    r"(спасибо|обожаю|люблю тебя|ты лучший|ты милашка|молодец|красавчик)",
     re.IGNORECASE,
 )
 NICKNAME_PATTERN = re.compile(
@@ -232,6 +243,9 @@ def record_interaction(user, text):
             mood = "offended"
             mood_until = now + 30 * 60
             offended_count += 1
+        elif PRAISE_PATTERN.search(text) and mood != "offended":
+            mood = "happy"
+            mood_until = now + 20 * 60
         elif mood_until <= now:
             if mood == "offended":
                 mood = "happy"
@@ -246,9 +260,9 @@ def record_interaction(user, text):
 
         text_lower = text.casefold()
         friendship_points = min(100, friendship_points + 1)
-        if any(word in text_lower for word in ("спасибо", "обожаю", "люблю тебя", "ты лучший", "ты милашка")):
+        if PRAISE_PATTERN.search(text):
             friendship_points = min(100, friendship_points + 1)
-        if LAUGH_PATTERN.search(text):
+        if LAUGH_PATTERN.search(text) and not NOT_LAUGHING_PATTERN.search(text):
             joke_laughs += 1
             friendship_points = min(100, friendship_points + 1)
 
@@ -309,12 +323,14 @@ def get_profile_prompt(user_id):
 
     lines = [
         "ПАМЯТЬ О СОБЕСЕДНИКЕ (используй естественно, не перечисляй без повода):",
-        "Подстраивай тон под своё текущее настроение, учитывай близость отношений и не повторяй недавние шутки.",
+        "Это личный контекст только этого собеседника. Не переноси его на других людей.",
+        "Не выдумывай сведения о пользователе; темы ниже означают только то, что их обсуждали.",
+        "Учитывай близость отношений и настроение, но не упоминай очки дружбы без просьбы.",
         f"Имя в Telegram: {profile['full_name'] or 'неизвестно'}.",
-        f"Прозвище, которое выбрал пользователь: {profile['nickname'] or 'пока не указано'}.",
-        f"Уровень отношений: {_friendship_level(points)} ({points}/100).",
-        f"Количество взаимодействий: {profile['message_count']}.",
-        f"Настроение Мопса рядом с этим человеком: {MOODS.get(mood, MOODS['happy'])}.",
+        f"Прозвище пользователя: {profile['nickname'] or 'пока не указано'}.",
+        f"Отношения: {_friendship_level(points)} ({points}/100).",
+        f"Количество сообщений пользователя: {profile['message_count']}.",
+        f"Твоё настроение рядом с этим человеком: {MOODS.get(mood, MOODS['happy'])}.",
     ]
     if mood == "offended":
         lines.append(
@@ -322,7 +338,7 @@ def get_profile_prompt(user_id):
             "но не груби по-настоящему. Искреннее извинение можно принять."
         )
     if profile["joke_laughs"] >= 3:
-        lines.append("Пользователь часто смеётся над шутками и любит юмор.")
+        lines.append("Пользователь часто смеётся над шутками и любит юмор; можно чаще шутить, но не повторяться.")
     if topics:
         lines.append("Темы, которые пользователь часто обсуждал: " + ", ".join(topics) + ".")
     if jokes:
@@ -331,7 +347,7 @@ def get_profile_prompt(user_id):
             + " | ".join(jokes[-MAX_RECENT_JOKES:])
         )
     if is_brother:
-        lines.append("Это особый брат-мопс; обращайся к нему как к мопсу.")
+        lines.append("Это единственный брат-мопс из особого списка. Обращайся к нему именно «мопс».")
     return "\n".join(lines)
 
 

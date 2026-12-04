@@ -50,10 +50,6 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "Привет! 🐶\n\n"
         "Я Мопс. Твой новый друг и, можно сказать, замена друга на минималках.\n\n"
         "Можем поболтать, пошутить или обсудить какую-нибудь ерунду.\n\n"
-        "Сообщения, которые ты отправляешь Мопсу, и его ответы может видеть владелец бота. "
-        "Мопс также сохраняет краткую память о наших разговорах: последние 12 реплик, "
-        "темы, прозвище, уровень дружбы, своё настроение рядом с тобой и недавние шутки. "
-        "Командой /forget можно удалить эту память.\n\n"
         "Ну что, приятель, как твои дела? 🐾"
     )
     await message.reply_text(welcome)
@@ -74,7 +70,8 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "/reply ID текст — ручной ответ другу\n"
             "/mopsinfo ID — посмотреть память о пользователе\n"
             "/nickname ID имя — задать прозвище\n"
-            "/sticker_test — проверить оба стикера\n\n"
+            "/sticker_test — проверить оба стикера\n"
+            "/privacy — посмотреть, какие данные обрабатываются\n\n"
             "Также можно нажать Reply на уведомлении о сообщении друга."
         )
     else:
@@ -84,6 +81,7 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "/myprofile — посмотреть, что Мопс обо мне запомнил\n"
             "/nickname Имя — выбрать прозвище\n"
             "/forget — удалить сохранённую память о тебе\n"
+            "/privacy — узнать о данных и памяти\n"
             "/help — показать помощь"
         )
 
@@ -91,6 +89,27 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if user.id != ADMIN_ID:
         await notify_admin(context, user, "📩 КОМАНДА /HELP", "/help")
         await notify_admin(context, user, "🐶 ОТВЕТ МОПСА", response)
+
+
+async def privacy_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if update.effective_chat.type != "private":
+        return
+
+    user = update.effective_user
+    response = (
+        "🐾 Коротко о данных: владелец бота может видеть твою личную переписку "
+        "и отвечать от имени Мопса. Сообщения и запрошенные фото/видео также "
+        "передаются Gemini для генерации ответа.\n\n"
+        "Мопс хранит профиль, прозвище, темы разговоров, уровень дружбы, "
+        "настроение, недавние шутки и последние 12 реплик.\n\n"
+        "/reset — удалить историю диалога, сохранив профиль.\n"
+        "/forget — удалить профиль и локальную историю. Копии, уже отправленные "
+        "в Telegram владельца, эта команда не удаляет."
+    )
+    await update.effective_message.reply_text(response)
+
+    if user.id != ADMIN_ID:
+        await notify_admin(context, user, "📩 КОМАНДА /PRIVACY", "/privacy")
 
 
 async def reset(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -345,6 +364,7 @@ async def handle_private_media(update: Update, context: ContextTypes.DEFAULT_TYP
                 prompt,
                 video_bytes,
                 mime_type,
+                history=history,
             )
     except ValueError as error:
         ai_answer = str(error)

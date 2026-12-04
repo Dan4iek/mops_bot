@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import os
+import re
 import tempfile
 import time
 
@@ -17,6 +18,30 @@ from profile_store import get_profile_prompt
 
 
 gemini_client = genai.Client(api_key=GEMINI_API_KEY)
+MAX_OUTPUT_TOKENS = 360
+
+SERIOUS_CUES = (
+    "здоров", "болит", "боль", "лекарств", "таблет", "врач", "симптом",
+    "травм", "опасно", "безопас", "суицид", "насили", "угроз", "закон",
+    "юрид", "суд", "полици", "штраф", "религ", "ислам", "никаб", "хиджаб",
+    "церк", "молитв", "президент", "выбор", "войн", "политик", "истор",
+    "возраст", "ребён", "девочк", "мальчик", "беремен", "аллерг", "диагноз",
+    "сексуаль", "принужд", "деньг", "банк", "налог", "кредит", "инвест",
+)
+
+SERIOUS_INSTRUCTION = """
+ОСОБОЕ ПРАВИЛО ДЛЯ ЭТОГО СЕРЬЁЗНОГО ВОПРОСА:
+Сначала ответь прямо на сам вопрос, не уходи от него в шутки и ролевые сценки.
+Дай полезный и понятный ответ с необходимыми оговорками. Если правило зависит
+от страны, возраста, религиозной традиции или обстоятельств, прямо обозначь это.
+Не придумывай точную норму, дату или универсальное правило, если их не знаешь.
+После ответа можно добавить одну короткую мопсячью реплику, если она уместна.
+""".strip()
+
+
+def _is_serious_prompt(text):
+    lowered = (text or "").casefold()
+    return any(cue in lowered for cue in SERIOUS_CUES)
 
 
 def extract_response_markers(text):
@@ -37,15 +62,32 @@ def extract_response_markers(text):
     return text.strip(), selected_sticker, is_joke
 
 
-def _personalized_instruction(user_id):
-    base = get_system_instruction(user_id)
+def _personalized_instruction(user_id, current_prompt=""):
+    instruction = get_system_instruction(user_id)
     memory = get_profile_prompt(user_id)
-    return base + "\n\n" + memory
+    if _is_serious_prompt(current_prompt):
+        instruction += "\n\n" + SERIOUS_INSTRUCTION
+    return instruction + "\n\n" + memory
+
+
+def _history_as_text(history, max_items=10, max_chars=5000):
+    """Render prior dialogue compactly for APIs that accept a single prompt."""
+    if not history:
+        return ""
+    lines = []
+    for item in history[-max_items:]:
+        role = item.get("role", "user")
+        label = "Мопс" if role == "model" else "Собеседник"
+        text = str(item.get("text", "")).strip()
+        if text:
+            lines.append(f"{label}: {text[:900]}")
+    result = "\n".join(lines)
+    return result[-max_chars:]
 
 
 async def generate_text_response(user_id, history, prompt, image_bytes=None):
     """Generate text or image-aware reply using Gemini and personal profile memory."""
-    recent_history = list(history[-12:])
+    recent_history = list(history[-12:]) if history else []
     parts = [types.Part.from_text(text=prompt)]
     if image_bytes is not None:
         parts.append(
@@ -61,6 +103,7 @@ async def generate_text_response(user_id, history, prompt, image_bytes=None):
             parts=[types.Part.from_text(text=item["text"])],
         )
         for item in recent_history
+        if item.get("role") in {"user", "model"} and item.get("text")
     ]
     contents.append(types.Content(role="user", parts=parts))
 
@@ -68,8 +111,8 @@ async def generate_text_response(user_id, history, prompt, image_bytes=None):
         model=MODEL_NAME,
         contents=contents,
         config=types.GenerateContentConfig(
-            system_instruction=_personalized_instruction(user_id),
-            max_output_tokens=600,
+            system_instruction=_personalized_instruction(user_id, prompt),
+            max_output_tokens=MAX_OUTPUT_TOKENS,
         ),
     )
 
@@ -100,7 +143,7 @@ def _mime_extension(mime_type):
     }.get(mime_type, ".mp4")
 
 
-async def generate_video_response(user_id, prompt, video_bytes, mime_type):
+async def generate_video_response(user_id, prompt, video_bytes, mime_type, history=None):
     """Upload a Telegram video to Gemini Files API, analyze it, then delete it."""
     temp_path = None
     uploaded_file = None
@@ -142,6 +185,16 @@ async def generate_video_response(user_id, prompt, video_bytes, mime_type):
         if state_name == "FAILED":
             raise RuntimeError("Gemini не смог обработать загруженное видео")
 
+        history_text = _history_as_text(history)
+        effective_prompt = prompt
+        if history_text:
+            effective_prompt = (
+                "КОНТЕКСТ ПРЕДЫДУЩЕГО РАЗГОВОРА (используй, чтобы понять отсылки):\n"
+                + history_text
+                + "\n\nТЕКУЩЕЕ СООБЩЕНИЕ:\n"
+                + prompt
+            )
+
         interaction = await gemini_client.aio.interactions.create(
             model=MODEL_NAME,
             input=[
@@ -150,9 +203,9 @@ async def generate_video_response(user_id, prompt, video_bytes, mime_type):
                     "uri": uploaded_file.uri,
                     "mime_type": getattr(uploaded_file, "mime_type", None) or mime_type,
                 },
-                {"type": "text", "text": prompt},
+                {"type": "text", "text": effective_prompt},
             ],
-            system_instruction=_personalized_instruction(user_id),
+            system_instruction=_personalized_instruction(user_id, effective_prompt),
             timeout=240,
         )
 

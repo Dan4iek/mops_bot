@@ -11,6 +11,8 @@ def _get_video_info(message):
     """Return video metadata for Telegram video or video-as-document messages."""
     video = getattr(message, "video", None)
     video_note = getattr(message, "video_note", None)
+    animation = getattr(message, "animation", None)
+    sticker = getattr(message, "sticker", None)
     document = getattr(message, "document", None)
 
     if video:
@@ -21,6 +23,16 @@ def _get_video_info(message):
         file_obj = video_note
         filename = "video_note.mp4"
         mime_type = "video/mp4"
+    elif animation:
+        # Telegram commonly sends GIF animations as MP4 video files.
+        file_obj = animation
+        filename = getattr(animation, "file_name", None) or "animation.mp4"
+        mime_type = getattr(animation, "mime_type", None) or "video/mp4"
+    elif sticker and getattr(sticker, "is_video", False):
+        # Video stickers are usually WEBM and can be handled like short clips.
+        file_obj = sticker
+        filename = "video_sticker.webm"
+        mime_type = "video/webm"
     elif document:
         file_obj = document
         filename = getattr(document, "file_name", None)

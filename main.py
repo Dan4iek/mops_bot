@@ -12,6 +12,7 @@ from profile_store import init_database
 from private_handlers import (
     start,
     help_command,
+    privacy_command,
     reset,
     forget_command,
     nickname_command,
@@ -35,6 +36,7 @@ def main():
     # Private commands.
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("help", help_command))
+    app.add_handler(CommandHandler("privacy", privacy_command))
     app.add_handler(CommandHandler("reset", reset))
     app.add_handler(CommandHandler("forget", forget_command))
     app.add_handler(CommandHandler("nickname", nickname_command))
@@ -51,19 +53,11 @@ def main():
         )
     )
 
-    # Group messages: handler stores temporary context, but only sends
-    # a request to Gemini when the word "мопс" or a reply-to-Mops is detected.
+    # All non-command group messages pass through the lightweight trigger filter.
+    # Uncalled messages stay in short-lived RAM context only.
     app.add_handler(
         MessageHandler(
-            filters.ChatType.GROUPS
-            & (
-                filters.TEXT
-                | filters.PHOTO
-                | filters.VIDEO
-                | filters.VIDEO_NOTE
-                | filters.Document.ALL
-            )
-            & ~filters.COMMAND,
+            filters.ChatType.GROUPS & ~filters.COMMAND,
             group_mops_trigger,
         )
     )
@@ -76,16 +70,11 @@ def main():
         )
     )
 
-    # Private photos, videos and video documents.
+    # Any non-text private attachment is checked by the media handler.
+    # It currently analyzes photos, videos, video notes and Telegram MP4 animations.
     app.add_handler(
         MessageHandler(
-            filters.ChatType.PRIVATE
-            & (
-                filters.PHOTO
-                | filters.VIDEO
-                | filters.VIDEO_NOTE
-                | filters.Document.ALL
-            ),
+            filters.ChatType.PRIVATE & ~filters.TEXT & ~filters.COMMAND,
             handle_private_media,
         )
     )

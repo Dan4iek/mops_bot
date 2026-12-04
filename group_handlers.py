@@ -4,22 +4,17 @@ import time
 from telegram import Update
 from telegram.ext import ContextTypes
 
-from config import GROUP_CONTEXT_LIMIT, GROUP_CONTEXT_TTL_SECONDS
-from state import group_context
+from group_memory import (
+    fresh_context,
+    append_group_turn,
+    context_for_gemini,
+    seed_after_mops_reply,
+)
 from media import get_message_media, download_photo, download_video
 from gemini_service import generate_text_response, generate_video_response
 from sticker_service import send_context_sticker
 from profile_store import record_interaction, record_joke
 
-
-def _fresh_context(chat_id, now):
-    saved = group_context.get(chat_id, [])
-    fresh = [item for item in saved if now - item["time"] <= GROUP_CONTEXT_TTL_SECONDS]
-    if fresh:
-        group_context[chat_id] = fresh[-GROUP_CONTEXT_LIMIT:]
-    else:
-        group_context.pop(chat_id, None)
-    return group_context.get(chat_id, [])
 
 
 async def group_welcome(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -31,12 +26,8 @@ async def group_welcome(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await message.reply_text(
             "ГАВ! 🐶 А меня куда это занесло?!\n\n"
             "Всем привет! Я Мопс, местная пушистая знаменитость. 🦴\n\n"
-            "Позовите меня словом «мопс» или ответьте на моё сообщение, "
-            "и я подключусь к разговору!\n\n"
-            "Когда меня вызывают, я передаю вызванное сообщение и до 10 "
-            "недавних реплик группы в Google Gemini, чтобы понять контекст. "
-            "Обычные сообщения без вызова не отправляю Gemini и владельцу "
-            "и храню их только временно в памяти до 2 минут."
+            "Позовите меня словом «мопс» или ответьте на моё сообщение. "
+            "На обычные сообщения я не реагирую."
         )
 
 
@@ -48,7 +39,7 @@ async def group_mops_trigger(update: Update, context: ContextTypes.DEFAULT_TYPE)
 
     now = time.monotonic()
     chat_id = message.chat_id
-    recent_context = _fresh_context(chat_id, now)
+    recent_context = list(fresh_context(chat_id, now))
 
     text = (message.text or message.caption or "").strip()
     mentioned = "мопс" in text.casefold()
@@ -60,34 +51,30 @@ async def group_mops_trigger(update: Update, context: ContextTypes.DEFAULT_TYPE)
         and replied_message.from_user.id == context.bot.id
     )
 
-    # Messages without a call are kept only briefly in group RAM context.
-    # They are not sent to Gemini or the owner and are deleted after 120 seconds.
+    # Without a direct call, keep only a temporary RAM context.
+    # This text is NOT sent to Gemini or the owner until Mops is called.
     if not mentioned and not replied_to_mops:
+        media_kind, _media_info = get_message_media(message)
         if text:
-            recent_context.append({
-                "time": now,
-                "text": f"{user.full_name}: {text[:1000]}",
-            })
-        else:
-            media_kind, _media_info = get_message_media(message)
-            if media_kind:
-                recent_context.append({
-                    "time": now,
-                    "text": f"{user.full_name}: отправил(а) {media_kind} без вызова Мопса.",
-                })
-        group_context[chat_id] = recent_context[-GROUP_CONTEXT_LIMIT:]
+            append_group_turn(chat_id, "user", f"{user.full_name}: {text}", now)
+        elif media_kind:
+            append_group_turn(
+                chat_id,
+                "user",
+                f"{user.full_name}: прислал(а) {media_kind} без вызова Мопса.",
+                now,
+            )
         return
 
-    # Update the per-person profile only when Mops is directly called.
+    # Update this user's persistent profile only when Mops is directly called.
     media_kind_now, _media_info_now = get_message_media(message)
     interaction_text = text or (
         f"Отправил(а) {media_kind_now}" if media_kind_now else "Ответил(а) на сообщение Мопса"
     )
     record_interaction(user, interaction_text)
 
-    # Capture recent group messages, then clear temporary context.
-    context_lines = [item["text"] for item in recent_context[-GROUP_CONTEXT_LIMIT:]]
-    group_context.pop(chat_id, None)
+    # Context can include recent user messages AND Mops' previous replies.
+    gemini_history = context_for_gemini(recent_context)
 
     media_message = message
     media_kind, media_info = get_message_media(media_message)
@@ -101,7 +88,7 @@ async def group_mops_trigger(update: Update, context: ContextTypes.DEFAULT_TYPE)
             or replied_message.caption
             or "(сообщение Мопса без текста)"
         )
-        reason = "Пользователь ответил на твоё сообщение. Ответь на его реплику."
+        reason = "Пользователь ответил на твоё предыдущее сообщение. Продолжи разговор с учётом контекста."
     else:
         replied_text = ""
         reason = "Пользователь явно позвал тебя словом «мопс»."
@@ -111,7 +98,7 @@ async def group_mops_trigger(update: Update, context: ContextTypes.DEFAULT_TYPE)
         f"Причина вызова: {reason}",
     ]
     if replied_text:
-        prompt_parts.append(f"Сообщение Мопса, на которое ответили: {replied_text}")
+        prompt_parts.append(f"Твоё сообщение, на которое ответили: {replied_text}")
 
     if getattr(media_message, "document", None) and media_kind is None:
         await message.reply_text(
@@ -120,14 +107,10 @@ async def group_mops_trigger(update: Update, context: ContextTypes.DEFAULT_TYPE)
         )
         return
 
-    if context_lines:
-        prompt_parts.append(
-            "Последние реплики группы для краткого контекста:\n" + "\n".join(context_lines)
-        )
-
     if media_kind == "photo":
         prompt_parts.append(
-            "Внимательно рассмотри приложенную фотографию. Опиши только то, что действительно видно."
+            "Рассмотри приложенную фотографию. Опиши только то, что действительно видно; "
+            "не угадывай личность человека и не додумывай невидимые детали."
         )
     elif media_kind == "video":
         prompt_parts.append(
@@ -136,8 +119,8 @@ async def group_mops_trigger(update: Update, context: ContextTypes.DEFAULT_TYPE)
         )
 
     prompt_parts.append(
-        "Ответь естественно, коротко и забавно как Друг Мопс. "
-        "Не объясняй, почему решил ответить."
+        "Ответь естественно, по делу и в характере Друг Мопс. Обычно хватит 1–3 предложений. "
+        "Не повторяй дословно предыдущую шутку и не пересказывай контекст вместо ответа."
     )
     prompt = "\n\n".join(prompt_parts)
 
@@ -146,7 +129,7 @@ async def group_mops_trigger(update: Update, context: ContextTypes.DEFAULT_TYPE)
             image_bytes = await download_photo(context, media_message)
             ai_answer, sticker_type, is_joke = await generate_text_response(
                 user.id,
-                [],
+                gemini_history,
                 prompt,
                 image_bytes=image_bytes,
             )
@@ -157,11 +140,12 @@ async def group_mops_trigger(update: Update, context: ContextTypes.DEFAULT_TYPE)
                 prompt,
                 video_bytes,
                 mime_type,
+                history=gemini_history,
             )
         else:
             ai_answer, sticker_type, is_joke = await generate_text_response(
                 user.id,
-                [],
+                gemini_history,
                 prompt,
             )
 
@@ -169,6 +153,17 @@ async def group_mops_trigger(update: Update, context: ContextTypes.DEFAULT_TYPE)
 
         if is_joke:
             record_joke(user.id, ai_answer)
+
+        # Keep the new call and Mops' response as the next short context.
+        # If nobody calls Mops again, this context expires after the TTL.
+        current_summary = text or f"отправил(а) {media_kind or 'сообщение без текста'}"
+        seed_after_mops_reply(
+            chat_id,
+            recent_context,
+            user.full_name,
+            current_summary,
+            ai_answer,
+        )
 
         if sticker_type:
             await send_context_sticker(
